@@ -1,0 +1,112 @@
+name: Build Cpotify (iOS & macOS Intel)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: Build iOS 17 IPA (arm64)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust iOS target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build Rust FFI for iOS (aarch64-apple-ios)
+        run: cargo build --release --target aarch64-apple-ios -p cpotify-ffi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: apple
+        run: |
+          sips -z 1024 1024 Assets.xcassets/AppIcon.appiconset/icon.png
+          xcodegen generate
+
+      - name: Build unsigned iOS app
+        working-directory: apple
+        run: |
+          xcodebuild \
+            -project Cpotify.xcodeproj \
+            -scheme Cpotify-iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA for Jailbreak / TrollStore
+        run: |
+          mkdir -p dist/Payload
+          cp -R apple/build/Build/Products/Release-iphoneos/Cpotify.app dist/Payload/
+          cd dist
+          zip -r Cpotify-iOS-17.ipa Payload
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cpotify-iOS-17-IPA
+          path: dist/Cpotify-iOS-17.ipa
+
+  build-macos-intel:
+    name: Build macOS 13 Ventura DMG (x86_64 Intel)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust macOS Intel target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Build Rust FFI for macOS Intel (x86_64-apple-darwin)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: cargo build --release --target x86_64-apple-darwin -p cpotify-ffi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: apple
+        run: |
+          sips -z 1024 1024 Assets.xcassets/AppIcon.appiconset/icon.png
+          xcodegen generate
+
+      - name: Build macOS Intel app
+        working-directory: apple
+        run: |
+          xcodebuild \
+            -project Cpotify.xcodeproj \
+            -scheme Cpotify-macOS \
+            -configuration Release \
+            -sdk macosx \
+            -arch x86_64 \
+            -derivedDataPath build \
+            MACOSX_DEPLOYMENT_TARGET=13.0 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package macOS DMG
+        run: |
+          mkdir -p dist/dmg
+          cp -R apple/build/Build/Products/Release/Cpotify.app dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "Cpotify" -srcfolder dist/dmg -ov -format UDZO dist/Cpotify-macOS-13-Intel.dmg
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cpotify-macOS-13-Intel-DMG
+          path: dist/Cpotify-macOS-13-Intel.dmg

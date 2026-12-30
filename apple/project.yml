@@ -1,0 +1,67 @@
+name: Cpotify
+options:
+  bundleIdPrefix: club.legitplayer
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "13.0"
+
+targets:
+  Cpotify-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shared
+        excludes:
+          - BridgingHeader.h
+      - path: Assets.xcassets
+    info:
+      path: iOS/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: Cpotify
+        PRODUCT_BUNDLE_IDENTIFIER: club.legitplayer.cpotify
+        SWIFT_VERSION: "5.9"
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/BridgingHeader.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/../target/aarch64-apple-ios/release"
+        OTHER_LDFLAGS:
+          - "-lcpotify_ffi"
+          - "-lresolv"
+          - "-framework Security"
+          - "-framework SystemConfiguration"
+          - "-framework AVFoundation"
+          - "-framework MediaPlayer"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        ENABLE_BITCODE: "NO"
+
+  Cpotify-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Shared
+        excludes:
+          - BridgingHeader.h
+      - path: Assets.xcassets
+    info:
+      path: macOS/Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: Cpotify
+        PRODUCT_BUNDLE_IDENTIFIER: club.legitplayer.cpotify.macos
+        SWIFT_VERSION: "5.9"
+        SWIFT_OBJC_BRIDGING_HEADER: Shared/BridgingHeader.h
+        ARCHS: x86_64
+        ONLY_ACTIVE_ARCH: "NO"
+        MACOSX_DEPLOYMENT_TARGET: "13.0"
+        LIBRARY_SEARCH_PATHS:
+          - "$(PROJECT_DIR)/../target/x86_64-apple-darwin/release"
+        OTHER_LDFLAGS:
+          - "-lcpotify_ffi"
+          - "-lresolv"
+          - "-framework Security"
+          - "-framework SystemConfiguration"
+          - "-framework AVFoundation"
+          - "-framework MediaPlayer"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"

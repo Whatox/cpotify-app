@@ -1,0 +1,20 @@
+[package]
+name = "cpotify-ffi"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+name = "cpotify_ffi"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+rustify-core = { path = "../../vendor/rustify/crates/rustify-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+symphonia = { version = "0.5.4", default-features = false, features = ["aac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+base64 = "0.22"
+ring = "0.17"
+parking_lot = "0.12"
+url = "2"
