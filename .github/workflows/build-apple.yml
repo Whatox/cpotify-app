@@ -63,6 +63,7 @@ jobs:
 
   build-macos-intel:
     name: Build macOS 13 Ventura DMG (x86_64 Intel)
+    if: false
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
