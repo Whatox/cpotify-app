@@ -6,8 +6,41 @@ on:
   workflow_dispatch:
 
 jobs:
+  detect-changes:
+    name: Detect changed targets
+    runs-on: ubuntu-latest
+    outputs:
+      ios: ${{ steps.filter.outputs.ios }}
+      tweak: ${{ steps.filter.outputs.tweak }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "ios=true" >> $GITHUB_OUTPUT
+            echo "tweak=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "apple/ tweak/")
+          echo "Changed files:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -qE '^(apple/|rust/|Cargo\.)'; then
+            echo "ios=true" >> $GITHUB_OUTPUT
+          else
+            echo "ios=false" >> $GITHUB_OUTPUT
+          fi
+          if echo "$CHANGED" | grep -qE '^tweak/'; then
+            echo "tweak=true" >> $GITHUB_OUTPUT
+          else
+            echo "tweak=false" >> $GITHUB_OUTPUT
+          fi
+
   build-ios:
     name: Build iOS 17 IPA (arm64)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.ios == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,6 +153,8 @@ jobs:
 
   build-ios-tweak:
     name: Build iOS 17 Rootless Tweak (.deb)
+    needs: detect-changes
+    if: needs.detect-changes.outputs.tweak == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -148,7 +183,7 @@ jobs:
           cat > dist/tweak_pkg/DEBIAN/control <<'EOF'
           Package: club.legitplayer.cpotifytweak
           Name: Cpotify LockScreen & Lyrics
-          Version: 1.0.0
+          Version: 1.0.1
           Architecture: iphoneos-arm64
           Maintainer: Cpotify <admin@legitplayer.club>
           Author: Cpotify
@@ -159,10 +194,10 @@ jobs:
           EOF
           chmod 0755 dist/tweak_pkg/DEBIAN
           chmod 0644 dist/tweak_pkg/DEBIAN/control
-          dpkg-deb -Zgzip --root-owner-group --build dist/tweak_pkg dist/club.legitplayer.cpotifytweak_1.0.0_iphoneos-arm64.deb
+          dpkg-deb -Zgzip --root-owner-group --build dist/tweak_pkg dist/club.legitplayer.cpotifytweak_1.0.1_iphoneos-arm64.deb
 
       - name: Upload iOS Tweak DEB artifact
         uses: actions/upload-artifact@v4
         with:
           name: Cpotify-LockScreen-Tweak-DEB
-          path: dist/club.legitplayer.cpotifytweak_1.0.0_iphoneos-arm64.deb
+          path: dist/club.legitplayer.cpotifytweak_1.0.1_iphoneos-arm64.deb

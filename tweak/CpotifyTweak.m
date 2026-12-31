@@ -9,6 +9,17 @@ static NSString * const kNowPlayingPathTmp = @"/tmp/cpotify_nowplaying.json";
 static NSString * const kPrefsPathJB = @"/var/jb/var/mobile/Library/Preferences/club.legitplayer.cpotifytweak.plist";
 static NSString * const kPrefsPathFallback = @"/var/mobile/Library/Preferences/club.legitplayer.cpotifytweak.plist";
 
+static NSString *cpotifyProxiedURL(NSString *raw) {
+    if (!raw || raw.length == 0) return @"";
+    if ([raw hasPrefix:@"https://i.scdn.co/"]) {
+        return [@"https://cpotify.legitplayer.club/img/" stringByAppendingString:[raw substringFromIndex:18]];
+    }
+    if ([raw hasPrefix:@"https://mosaic.scdn.co/"]) {
+        return [@"https://cpotify.legitplayer.club/mosaic/" stringByAppendingString:[raw substringFromIndex:23]];
+    }
+    return raw;
+}
+
 @interface CpotifyTweakManager : NSObject
 @property (nonatomic, assign) BOOL enableCanvasWallpaper;
 @property (nonatomic, assign) BOOL enableVideoCanvas;
@@ -29,6 +40,8 @@ static NSString * const kPrefsPathFallback = @"/var/mobile/Library/Preferences/c
 @property (nonatomic, strong) NSHashTable<UIView *> *backdropViews;
 @property (nonatomic, strong) NSHashTable<UIView *> *lockLyricsViews;
 @property (nonatomic, strong) NSHashTable<UIView *> *islandLyricsViews;
+@property (nonatomic, strong) UIWindow *islandWindow;
+@property (nonatomic, strong) CpotifyIslandLyricsView *floatingIslandView;
 + (instancetype)shared;
 - (void)reloadPrefs;
 - (void)reloadNowPlaying;
@@ -126,10 +139,11 @@ static NSString * const kPrefsPathFallback = @"/var/mobile/Library/Preferences/c
         return;
     }
 
-    // Load artwork image (always as base / fallback)
-    if (mgr.artworkURL.length > 0 && ![mgr.artworkURL isEqualToString:_loadedArtworkURL]) {
-        _loadedArtworkURL = [mgr.artworkURL copy];
-        NSURL *u = [NSURL URLWithString:mgr.artworkURL];
+    // Load artwork image (always as base / fallback, proxied through cpotify.legitplayer.club)
+    NSString *artSrc = cpotifyProxiedURL(mgr.artworkURL);
+    if (artSrc.length > 0 && ![artSrc isEqualToString:_loadedArtworkURL]) {
+        _loadedArtworkURL = [artSrc copy];
+        NSURL *u = [NSURL URLWithString:artSrc];
         if (u) {
             __weak typeof(self) weakSelf = self;
             NSString *expected = _loadedArtworkURL;
@@ -236,6 +250,9 @@ static NSString * const kPrefsPathFallback = @"/var/mobile/Library/Preferences/c
         } completion:nil];
     }
     [UIView animateWithDuration:0.25 animations:^{ self.alpha = 1.0; }];
+    if (self.superview) {
+        [self.superview bringSubviewToFront:self];
+    }
 }
 
 @end
@@ -355,8 +372,34 @@ static NSString * const kPrefsPathFallback = @"/var/mobile/Library/Preferences/c
     [self notifyViews];
 }
 
+- (void)ensureIslandWindow {
+    if (_islandWindow) return;
+    UIWindowScene *targetScene = nil;
+    for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+        if ([sc isKindOfClass:[UIWindowScene class]]) {
+            targetScene = (UIWindowScene *)sc;
+            if (sc.activationState == UISceneActivationStateForegroundActive) break;
+        }
+    }
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    UIWindow *win = targetScene ? [[UIWindow alloc] initWithWindowScene:targetScene] : [[UIWindow alloc] initWithFrame:bounds];
+    win.frame = CGRectMake(0, 0, bounds.size.width, 110);
+    win.windowLevel = UIWindowLevelStatusBar + 500.0;
+    win.backgroundColor = [UIColor clearColor];
+    win.userInteractionEnabled = NO;
+    win.hidden = NO;
+
+    CGFloat w = MIN(bounds.size.width - 36.0, 320.0);
+    CpotifyIslandLyricsView *iv = [[CpotifyIslandLyricsView alloc] initWithFrame:CGRectMake((bounds.size.width - w) * 0.5, 58.0, w, 30.0)];
+    [win addSubview:iv];
+    _islandWindow = win;
+    _floatingIslandView = iv;
+    [_islandLyricsViews addObject:iv];
+}
+
 - (void)notifyViews {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self ensureIslandWindow];
         for (CpotifyBackdropView *v in [self.backdropViews allObjects]) {
             [v applyState:self];
         }
@@ -399,6 +442,7 @@ static void cpotify_cs_viewDidLoad(UIViewController *self, SEL _cmd) {
         CGRect b = self.view.bounds;
         CpotifyLockLyricsView *lv = [[CpotifyLockLyricsView alloc] initWithFrame:CGRectMake(20, MAX(120, b.size.height - 295), b.size.width - 40, 62)];
         lv.tag = kTagLockLyrics;
+        lv.layer.zPosition = 9999;
         [self.view addSubview:lv];
         [[CpotifyTweakManager shared].lockLyricsViews addObject:lv];
         [lv applyState:[CpotifyTweakManager shared]];
