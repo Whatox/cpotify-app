@@ -26,7 +26,9 @@ jobs:
       - name: Generate Xcode project
         working-directory: apple
         run: |
-          sips -z 1024 1024 Assets.xcassets/AppIcon.appiconset/icon.png
+          cp Assets.xcassets/AppIcon.appiconset/icon.png Assets.xcassets/AppIcon.appiconset/icon_1024.png
+          sips -z 512 512 Assets.xcassets/AppIcon.appiconset/icon.png
+          sips -z 1024 1024 Assets.xcassets/AppIcon.appiconset/icon_1024.png
           xcodegen generate
 
       - name: Build unsigned iOS app
@@ -79,7 +81,9 @@ jobs:
       - name: Generate Xcode project
         working-directory: apple
         run: |
-          sips -z 1024 1024 Assets.xcassets/AppIcon.appiconset/icon.png
+          cp Assets.xcassets/AppIcon.appiconset/icon.png Assets.xcassets/AppIcon.appiconset/icon_1024.png
+          sips -z 512 512 Assets.xcassets/AppIcon.appiconset/icon.png
+          sips -z 1024 1024 Assets.xcassets/AppIcon.appiconset/icon_1024.png
           xcodegen generate
 
       - name: Build macOS Intel app

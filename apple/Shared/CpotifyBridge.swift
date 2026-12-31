@@ -489,7 +489,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else { return }
-        var info: [String: Any] = [
+        let info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
