@@ -509,6 +509,7 @@ static void hookMethod(Class cls, SEL sel, IMP replacement, IMP *origOut) {
 __attribute__((constructor))
 static void CpotifyTweakInit(void) {
     @autoreleasepool {
+        [@"loaded\n" writeToFile:@"/tmp/cpotify_tweak_loaded.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,

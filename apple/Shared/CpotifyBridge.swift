@@ -1663,7 +1663,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
         Task.detached {
             guard let access = await self.validDiscordAccessToken() else { return }
-            var largeImg = cachedAsset ?? artUrl
+            var largeImg = cachedAsset ?? ""
             if cachedAsset == nil && artUrl.hasPrefix("http") {
                 if let extUrl = URL(string: "https://discord.com/api/v10/applications/\(Self.discordAppId)/external-assets") {
                     var extReq = URLRequest(url: extUrl)
@@ -1708,13 +1708,21 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-            if let (data, resp) = try? await URLSession.shared.data(for: req),
-               let code = (resp as? HTTPURLResponse)?.statusCode, (200...299).contains(code),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let newTok = json["token"] as? String, !newTok.isEmpty {
-                await MainActor.run {
-                    self.discordHeadlessToken = newTok
-                    UserDefaults.standard.set(newTok, forKey: "cp_discord_headless")
+            if let (data, resp) = try? await URLSession.shared.data(for: req) {
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                if (200...299).contains(code),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let newTok = json["token"] as? String, !newTok.isEmpty {
+                    await MainActor.run {
+                        self.discordError = nil
+                        self.discordHeadlessToken = newTok
+                        UserDefaults.standard.set(newTok, forKey: "cp_discord_headless")
+                    }
+                } else if !(200...299).contains(code) {
+                    let bodyStr = String(data: data, encoding: .utf8) ?? ""
+                    await MainActor.run {
+                        self.discordError = "RPC HTTP \(code): \(bodyStr.prefix(120))"
+                    }
                 }
             }
         }
