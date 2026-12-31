@@ -45,6 +45,18 @@ struct CpotifyEmblem: View {
     }
 }
 
+func proxiedImageURL(_ raw: String) -> URL? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if trimmed.hasPrefix("https://i.scdn.co/") {
+        return URL(string: "https://cpotify.legitplayer.club/img/" + trimmed.dropFirst("https://i.scdn.co/".count))
+    }
+    if trimmed.hasPrefix("https://mosaic.scdn.co/") {
+        return URL(string: "https://cpotify.legitplayer.club/mosaic/" + trimmed.dropFirst("https://mosaic.scdn.co/".count))
+    }
+    return URL(string: trimmed)
+}
+
 struct AmbientBackdrop: View {
     let artURL: String?
 
@@ -52,7 +64,7 @@ struct AmbientBackdrop: View {
         GeometryReader { geo in
             ZStack {
                 Color.cpBg
-                if let artURL, !artURL.isEmpty, let u = URL(string: artURL) {
+                if let artURL, !artURL.isEmpty, let u = proxiedImageURL(artURL) {
                     AsyncImage(url: u) { img in
                         img.resizable()
                             .scaledToFill()
@@ -1590,7 +1602,7 @@ struct CoverImage: View {
     let radius: CGFloat
 
     var body: some View {
-        AsyncImage(url: URL(string: url)) { img in
+        AsyncImage(url: proxiedImageURL(url)) { img in
             img.resizable().scaledToFill()
         } placeholder: {
             ZStack {

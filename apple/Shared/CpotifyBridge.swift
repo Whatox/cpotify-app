@@ -1210,7 +1210,17 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     // MARK: - Artwork & Lyrics
 
     private func loadArtwork(for track: TrackItem, generation: Int) {
-        guard let url = URL(string: track.art), !track.art.isEmpty else { return }
+        let raw = track.art.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let proxied: String
+        if raw.hasPrefix("https://i.scdn.co/") {
+            proxied = "https://cpotify.legitplayer.club/img/" + raw.dropFirst("https://i.scdn.co/".count)
+        } else if raw.hasPrefix("https://mosaic.scdn.co/") {
+            proxied = "https://cpotify.legitplayer.club/mosaic/" + raw.dropFirst("https://mosaic.scdn.co/".count)
+        } else {
+            proxied = raw
+        }
+        guard let url = URL(string: proxied) else { return }
         Task.detached {
             guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
             #if os(iOS)
