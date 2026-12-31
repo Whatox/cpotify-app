@@ -461,7 +461,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    private static func parseLRC(_ raw: String) -> [LyricLine] {
+    private nonisolated static func parseLRC(_ raw: String) -> [LyricLine] {
         var out: [LyricLine] = []
         for line in raw.components(separatedBy: .newlines) {
             guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { continue }
