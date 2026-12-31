@@ -28,6 +28,16 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        LSApplicationQueriesSchemes:
+          - discord
+          - sileo
+          - zbra
+          - apple-magnifier
+        CFBundleURLTypes:
+          - CFBundleURLName: club.legitplayer.cpotify.discord
+            CFBundleURLSchemes:
+              - discord-1236284729846665266
+              - cpotify
     dependencies:
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework

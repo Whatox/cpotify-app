@@ -137,6 +137,9 @@ struct RootView: View {
         .sheet(isPresented: $store.showSettings) {
             SettingsSheet().environmentObject(store)
         }
+        .onOpenURL { url in
+            store.handleIncomingURL(url)
+        }
     }
 }
 
@@ -722,6 +725,82 @@ struct SettingsSheet: View {
                                 }
                                 .buttonStyle(.plain)
                             }
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                    // Discord Rich Presence Card (Official Social SDK OAuth2 PKCE)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Discord Rich Presence")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.cpText)
+                            Spacer()
+                            if store.discordConnected {
+                                HStack(spacing: 5) {
+                                    Circle().fill(Color.green).frame(width: 7, height: 7)
+                                    Text(store.discordUsername.isEmpty ? "Подключен" : store.discordUsername)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.cpText)
+                                }
+                            }
+                        }
+
+                        if store.discordConnected {
+                            Toggle("Показывать трек в статусе Discord", isOn: Binding(
+                                get: { store.discordRpcEnabled },
+                                set: { store.setDiscordRpcEnabled($0) }
+                            ))
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+
+                            HStack(spacing: 10) {
+                                Button { store.updateDiscordRPC(force: true) } label: {
+                                    Text("Обновить статус")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.cpText)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.cpGlassHi, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button { store.disconnectDiscord() } label: {
+                                    Text("Отключить")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.red.opacity(0.9))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.red.opacity(0.14), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            Text("Подвяжи Discord через официальную авторизацию, чтобы статус \"Слушает Cpotify\" работал прямо с телефона без ПК.")
+                                .font(.caption)
+                                .foregroundColor(.cpMuted)
+                            Button { store.startDiscordAuth() } label: {
+                                HStack(spacing: 8) {
+                                    if store.discordAuthLoading {
+                                        ProgressView().tint(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                    }
+                                    Text(store.discordAuthLoading ? "Ожидание Discord..." : "Подключить Discord")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(Color.cpAccent, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if let err = store.discordError, !err.isEmpty {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundColor(.red.opacity(0.9))
                         }
                     }
                     .padding(16)
@@ -1594,6 +1673,82 @@ struct SettingsSheet: View {
                                 }
                                 .buttonStyle(.plain)
                             }
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                    // Discord Rich Presence Card (Official Social SDK OAuth2 PKCE)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Discord Rich Presence")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.cpText)
+                            Spacer()
+                            if store.discordConnected {
+                                HStack(spacing: 5) {
+                                    Circle().fill(Color.green).frame(width: 7, height: 7)
+                                    Text(store.discordUsername.isEmpty ? "Подключен" : store.discordUsername)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundColor(.cpText)
+                                }
+                            }
+                        }
+
+                        if store.discordConnected {
+                            Toggle("Показывать трек в статусе Discord", isOn: Binding(
+                                get: { store.discordRpcEnabled },
+                                set: { store.setDiscordRpcEnabled($0) }
+                            ))
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+
+                            HStack(spacing: 10) {
+                                Button { store.updateDiscordRPC(force: true) } label: {
+                                    Text("Обновить статус")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.cpText)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.cpGlassHi, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+
+                                Button { store.disconnectDiscord() } label: {
+                                    Text("Отключить")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.red.opacity(0.9))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.red.opacity(0.14), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            Text("Подвяжи Discord через официальную авторизацию, чтобы статус \"Слушает Cpotify\" работал прямо с телефона без ПК.")
+                                .font(.caption)
+                                .foregroundColor(.cpMuted)
+                            Button { store.startDiscordAuth() } label: {
+                                HStack(spacing: 8) {
+                                    if store.discordAuthLoading {
+                                        ProgressView().tint(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                    }
+                                    Text(store.discordAuthLoading ? "Ожидание Discord..." : "Подключить Discord")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 9)
+                                .background(Color.cpAccent, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        if let err = store.discordError, !err.isEmpty {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundColor(.red.opacity(0.9))
                         }
                     }
                     .padding(16)

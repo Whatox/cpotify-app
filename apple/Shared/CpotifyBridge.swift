@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 import SwiftUI
+import CryptoKit
 
 #if os(iOS)
 import UIKit
@@ -323,6 +324,23 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var lastPublishedLyricLine: String = ""
     private var lastPublishedTrackId: String = ""
     private var lastPublishedPlaying: Bool = false
+
+    // Discord Social SDK OAuth2 PKCE + Headless Sessions RPC
+    static let discordAppId = "1236284729846665266"
+    static let discordRedirectUri = "discord-1236284729846665266:/authorize/callback"
+    @Published var discordConnected: Bool = !(UserDefaults.standard.string(forKey: "cp_discord_access") ?? "").isEmpty
+    @Published var discordUsername: String = UserDefaults.standard.string(forKey: "cp_discord_user") ?? ""
+    @Published var discordRpcEnabled: Bool = UserDefaults.standard.object(forKey: "cp_discord_rpc_on") as? Bool ?? true
+    @Published var discordAuthLoading: Bool = false
+    @Published var discordError: String? = nil
+
+    private var discordCodeVerifier: String = ""
+    private var discordOAuthState: String = ""
+    private var discordHeadlessToken: String? = UserDefaults.standard.string(forKey: "cp_discord_headless")
+    private var discordExternalAssetCache: [String: String] = [:]
+    private var discordLastPushAt: Date = .distantPast
+    private var discordLastTrackId: String = ""
+    private var discordLastPlaying: Bool = false
 
     // Jam & Connect state
     @Published var jamConnected = false
@@ -750,6 +768,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isPlaying = false
         updateNowPlayingInfo()
         publishTweakNowPlaying(force: true)
+        updateDiscordRPC(force: true)
         if jamRoom != nil && jamIsHost && !applyingJamSync {
             sendJamSetPlaying(false, posMs: UInt64(currentTime * 1000))
         }
@@ -765,6 +784,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isPlaying = true
         updateNowPlayingInfo()
         publishTweakNowPlaying(force: true)
+        updateDiscordRPC(force: true)
         if jamRoom != nil && jamIsHost && !applyingJamSync {
             sendJamSetPlaying(true, posMs: UInt64(currentTime * 1000))
         }
@@ -776,6 +796,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player.currentTime = clamped
         currentTime = clamped
         updateNowPlayingInfo()
+        updateDiscordRPC(force: true)
         if jamRoom != nil && jamIsHost && !applyingJamSync {
             sendJamSeek(posMs: UInt64(clamped * 1000))
         }
@@ -795,6 +816,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         duration = 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         publishTweakNowPlaying(force: true)
+        clearDiscordRPC()
     }
 
     private func startCurrentTrack(initialSeek: Double = 0, autoPlay: Bool = true) {
@@ -869,7 +891,9 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     self.isPlaying = autoPlay
                     self.startProgressTimer()
                     self.updateNowPlayingInfo()
-        self.broadcastConnectState()
+                    self.broadcastConnectState()
+                    self.publishTweakNowPlaying(force: true)
+                    self.updateDiscordRPC(force: true)
                 } catch {
                     self.playbackError = "Ошибка аудиоплеера: \(error.localizedDescription)"
                 }
@@ -1362,6 +1386,284 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 self.currentTime = p.currentTime
                 if p.duration > 0 { self.duration = p.duration }
                 self.publishTweakNowPlaying(force: false)
+                if self.isPlaying && Date().timeIntervalSince(self.discordLastPushAt) > 300 {
+                    self.updateDiscordRPC(force: true)
+                }
+            }
+        }
+    }
+
+    // MARK: - Discord Social SDK OAuth2 PKCE + Headless Sessions RPC
+
+    private static func base64URLEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    func startDiscordAuth() {
+        discordError = nil
+        discordAuthLoading = true
+        var bytes = [UInt8](repeating: 0, count: 32)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let verifier = Self.base64URLEncode(Data(bytes))
+        let challenge = Self.base64URLEncode(Data(SHA256.hash(data: Data(verifier.utf8))))
+        let state = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        discordCodeVerifier = verifier
+        discordOAuthState = state
+
+        var comps = URLComponents(string: "https://discord.com/oauth2/authorize")
+        comps?.queryItems = [
+            URLQueryItem(name: "client_id", value: Self.discordAppId),
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "scope", value: "openid sdk.social_layer_presence"),
+            URLQueryItem(name: "redirect_uri", value: Self.discordRedirectUri),
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+            URLQueryItem(name: "state", value: state),
+        ]
+        guard let url = comps?.url else {
+            discordAuthLoading = false
+            discordError = "Не удалось собрать ссылку Discord"
+            return
+        }
+        #if os(iOS)
+        UIApplication.shared.open(url)
+        #elseif os(macOS)
+        NSWorkspace.shared.open(url)
+        #endif
+    }
+
+    func handleIncomingURL(_ url: URL) {
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard scheme == "discord-\(Self.discordAppId)" else { return }
+        guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        let items = comps.queryItems ?? []
+        if let err = items.first(where: { $0.name == "error" })?.value {
+            discordAuthLoading = false
+            discordError = "Discord: \(err)"
+            return
+        }
+        guard let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+            discordAuthLoading = false
+            discordError = "Discord не вернул код авторизации"
+            return
+        }
+        let verifier = discordCodeVerifier
+        Task.detached {
+            await self.exchangeDiscordCode(code: code, verifier: verifier)
+        }
+    }
+
+    private func exchangeDiscordCode(code: String, verifier: String) async {
+        guard let url = URL(string: "https://discord.com/api/v10/oauth2/token") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var bodyComps = URLComponents()
+        bodyComps.queryItems = [
+            URLQueryItem(name: "client_id", value: Self.discordAppId),
+            URLQueryItem(name: "grant_type", value: "authorization_code"),
+            URLQueryItem(name: "code", value: code),
+            URLQueryItem(name: "redirect_uri", value: Self.discordRedirectUri),
+            URLQueryItem(name: "code_verifier", value: verifier),
+        ]
+        req.httpBody = bodyComps.percentEncodedQuery?.data(using: .utf8)
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            let json = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+            guard status == 200, let access = json["access_token"] as? String else {
+                let msg = (json["error_description"] as? String) ?? (json["error"] as? String) ?? "HTTP \(status)"
+                await MainActor.run {
+                    self.discordAuthLoading = false
+                    self.discordError = "Ошибка токена Discord: \(msg)"
+                }
+                return
+            }
+            let refresh = json["refresh_token"] as? String ?? ""
+            let expiresIn = json["expires_in"] as? Double ?? 604800
+            let expiresAt = Date().timeIntervalSince1970 + expiresIn - 120
+
+            UserDefaults.standard.set(access, forKey: "cp_discord_access")
+            if !refresh.isEmpty { UserDefaults.standard.set(refresh, forKey: "cp_discord_refresh") }
+            UserDefaults.standard.set(expiresAt, forKey: "cp_discord_expires")
+
+            let uname = await self.fetchDiscordUsername(accessToken: access)
+            await MainActor.run {
+                self.discordAuthLoading = false
+                self.discordError = nil
+                self.discordConnected = true
+                self.discordUsername = uname
+                UserDefaults.standard.set(uname, forKey: "cp_discord_user")
+                self.updateDiscordRPC(force: true)
+            }
+        } catch {
+            await MainActor.run {
+                self.discordAuthLoading = false
+                self.discordError = "Сетевая ошибка Discord: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func fetchDiscordUsername(accessToken: String) async -> String {
+        guard let url = URL(string: "https://discord.com/api/v10/users/@me") else { return "Discord" }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "Discord" }
+        return (json["global_name"] as? String) ?? (json["username"] as? String) ?? "Discord"
+    }
+
+    private func validDiscordAccessToken() async -> String? {
+        let access = UserDefaults.standard.string(forKey: "cp_discord_access") ?? ""
+        let refresh = UserDefaults.standard.string(forKey: "cp_discord_refresh") ?? ""
+        let expiresAt = UserDefaults.standard.double(forKey: "cp_discord_expires")
+        if !access.isEmpty && Date().timeIntervalSince1970 < expiresAt {
+            return access
+        }
+        guard !refresh.isEmpty, let url = URL(string: "https://discord.com/api/v10/oauth2/token") else {
+            return access.isEmpty ? nil : access
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var comps = URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "client_id", value: Self.discordAppId),
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "refresh_token", value: refresh),
+        ]
+        req.httpBody = comps.percentEncodedQuery?.data(using: .utf8)
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let newAccess = json["access_token"] as? String else {
+            return access.isEmpty ? nil : access
+        }
+        let newRefresh = json["refresh_token"] as? String ?? refresh
+        let expiresIn = json["expires_in"] as? Double ?? 604800
+        UserDefaults.standard.set(newAccess, forKey: "cp_discord_access")
+        UserDefaults.standard.set(newRefresh, forKey: "cp_discord_refresh")
+        UserDefaults.standard.set(Date().timeIntervalSince1970 + expiresIn - 120, forKey: "cp_discord_expires")
+        return newAccess
+    }
+
+    func setDiscordRpcEnabled(_ enabled: Bool) {
+        discordRpcEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "cp_discord_rpc_on")
+        if enabled {
+            updateDiscordRPC(force: true)
+        } else {
+            clearDiscordRPC()
+        }
+    }
+
+    func disconnectDiscord() {
+        clearDiscordRPC()
+        UserDefaults.standard.removeObject(forKey: "cp_discord_access")
+        UserDefaults.standard.removeObject(forKey: "cp_discord_refresh")
+        UserDefaults.standard.removeObject(forKey: "cp_discord_expires")
+        UserDefaults.standard.removeObject(forKey: "cp_discord_user")
+        UserDefaults.standard.removeObject(forKey: "cp_discord_headless")
+        discordHeadlessToken = nil
+        discordConnected = false
+        discordUsername = ""
+        discordError = nil
+    }
+
+    func clearDiscordRPC() {
+        guard let hToken = discordHeadlessToken, !hToken.isEmpty else { return }
+        discordLastPlaying = false
+        Task.detached {
+            guard let access = await self.validDiscordAccessToken(),
+                  let url = URL(string: "https://discord.com/api/v10/users/@me/headless-sessions/delete") else { return }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: ["token": hToken])
+            _ = try? await URLSession.shared.data(for: req)
+        }
+    }
+
+    func updateDiscordRPC(force: Bool = false) {
+        guard discordConnected && discordRpcEnabled else { return }
+        guard let track = currentTrack, isPlaying else {
+            clearDiscordRPC()
+            return
+        }
+        if !force && track.id == discordLastTrackId && isPlaying == discordLastPlaying && Date().timeIntervalSince(discordLastPushAt) < 15 {
+            return
+        }
+        discordLastTrackId = track.id
+        discordLastPlaying = isPlaying
+        discordLastPushAt = Date()
+
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let startMs = max(0, nowMs - Int64(currentTime * 1000))
+        let durMs = Int64(max(duration, track.durationSecs) * 1000)
+        let endMs = durMs > 0 ? startMs + durMs : 0
+        let existingToken = discordHeadlessToken
+        let artUrl = track.art
+        let cachedAsset = discordExternalAssetCache[artUrl]
+
+        Task.detached {
+            guard let access = await self.validDiscordAccessToken() else { return }
+            var largeImg = cachedAsset ?? artUrl
+            if cachedAsset == nil && artUrl.hasPrefix("http") {
+                if let extUrl = URL(string: "https://discord.com/api/v10/applications/\(Self.discordAppId)/external-assets") {
+                    var extReq = URLRequest(url: extUrl)
+                    extReq.httpMethod = "POST"
+                    extReq.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+                    extReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    extReq.httpBody = try? JSONSerialization.data(withJSONObject: ["urls": [artUrl]])
+                    if let (eData, eResp) = try? await URLSession.shared.data(for: extReq),
+                       (eResp as? HTTPURLResponse)?.statusCode == 200,
+                       let arr = try? JSONSerialization.jsonObject(with: eData) as? [[String: Any]],
+                       let path = arr.first?["external_asset_path"] as? String, !path.isEmpty {
+                        largeImg = "mp:\(path)"
+                        await MainActor.run { self.discordExternalAssetCache[artUrl] = largeImg }
+                    }
+                }
+            }
+
+            var activity: [String: Any] = [
+                "name": "Cpotify",
+                "type": 2,
+                "application_id": Self.discordAppId,
+                "details": track.title,
+                "state": track.artist,
+            ]
+            if endMs > startMs {
+                activity["timestamps"] = ["start": startMs, "end": endMs]
+            }
+            if !largeImg.isEmpty {
+                activity["assets"] = [
+                    "large_image": largeImg,
+                    "large_text": track.album.isEmpty ? "Cpotify" : track.album
+                ]
+            }
+            var body: [String: Any] = ["activities": [activity]]
+            if let t = existingToken, !t.isEmpty {
+                body["token"] = t
+            }
+            guard let hsUrl = URL(string: "https://discord.com/api/v10/users/@me/headless-sessions") else { return }
+            var req = URLRequest(url: hsUrl)
+            req.httpMethod = "POST"
+            req.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               let code = (resp as? HTTPURLResponse)?.statusCode, (200...299).contains(code),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let newTok = json["token"] as? String, !newTok.isEmpty {
+                await MainActor.run {
+                    self.discordHeadlessToken = newTok
+                    UserDefaults.standard.set(newTok, forKey: "cp_discord_headless")
+                }
             }
         }
     }
