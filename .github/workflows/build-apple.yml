@@ -130,13 +130,13 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           mkdir -p dist/tweak_pkg/var/jb/Library/MobileSubstrate/DynamicLibraries
           mkdir -p dist/tweak_pkg/DEBIAN
-          clang -arch arm64 -isysroot "$SDK" -mios-version-min=17.0 \
+          xcrun -sdk iphoneos clang -target arm64-apple-ios17.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
             -framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore \
             -install_name /var/jb/Library/MobileSubstrate/DynamicLibraries/CpotifyTweak.dylib \
             tweak/CpotifyTweak.m \
             -o dist/tweak_pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/CpotifyTweak.dylib
-          ldid -S dist/tweak_pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/CpotifyTweak.dylib
+          ldid -S dist/tweak_pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/CpotifyTweak.dylib || codesign -s - --force dist/tweak_pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/CpotifyTweak.dylib
 
       - name: Package rootless .deb
         run: |

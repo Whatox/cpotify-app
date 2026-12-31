@@ -3,6 +3,7 @@ import AVFoundation
 import MediaPlayer
 import SwiftUI
 import CryptoKit
+import Security
 
 #if os(iOS)
 import UIKit
@@ -326,8 +327,8 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var lastPublishedPlaying: Bool = false
 
     // Discord Social SDK OAuth2 PKCE + Headless Sessions RPC
-    static let discordAppId = "1236284729846665266"
-    static let discordRedirectUri = "discord-1236284729846665266:/authorize/callback"
+    nonisolated static let discordAppId = "1236284729846665266"
+    nonisolated static let discordRedirectUri = "discord-1236284729846665266:/authorize/callback"
     @Published var discordConnected: Bool = !(UserDefaults.standard.string(forKey: "cp_discord_access") ?? "").isEmpty
     @Published var discordUsername: String = UserDefaults.standard.string(forKey: "cp_discord_user") ?? ""
     @Published var discordRpcEnabled: Bool = UserDefaults.standard.object(forKey: "cp_discord_rpc_on") as? Bool ?? true
