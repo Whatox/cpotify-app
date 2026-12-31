@@ -1414,8 +1414,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         discordCodeVerifier = verifier
         discordOAuthState = state
 
-        var comps = URLComponents(string: "https://discord.com/oauth2/authorize")
-        comps?.queryItems = [
+        let queryItems = [
             URLQueryItem(name: "client_id", value: Self.discordAppId),
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "scope", value: "openid sdk.social_layer_presence"),
@@ -1424,14 +1423,32 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "state", value: state),
         ]
-        guard let url = comps?.url else {
+
+        #if os(iOS)
+        var appComps = URLComponents(string: "discord://-/oauth2/authorize")
+        appComps?.queryItems = queryItems
+        var webComps = URLComponents(string: "https://discord.com/oauth2/authorize")
+        webComps?.queryItems = queryItems
+        if let appUrl = appComps?.url, UIApplication.shared.canOpenURL(appUrl) {
+            UIApplication.shared.open(appUrl) { ok in
+                if !ok, let webUrl = webComps?.url {
+                    UIApplication.shared.open(webUrl)
+                }
+            }
+        } else if let webUrl = webComps?.url {
+            UIApplication.shared.open(webUrl)
+        } else {
+            discordAuthLoading = false
+            discordError = "Не удалось собрать ссылку Discord"
+        }
+        #elseif os(macOS)
+        var webComps = URLComponents(string: "https://discord.com/oauth2/authorize")
+        webComps?.queryItems = queryItems
+        guard let url = webComps?.url else {
             discordAuthLoading = false
             discordError = "Не удалось собрать ссылку Discord"
             return
         }
-        #if os(iOS)
-        UIApplication.shared.open(url)
-        #elseif os(macOS)
         NSWorkspace.shared.open(url)
         #endif
     }
