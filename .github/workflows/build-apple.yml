@@ -49,6 +49,7 @@ jobs:
       - name: Package IPA for Jailbreak / TrollStore
         run: |
           plutil -p apple/build/Build/Products/Release-iphoneos/Cpotify.app/Info.plist | grep -A 3 UIBackgroundModes
+          codesign -s - --force --deep apple/build/Build/Products/Release-iphoneos/Cpotify.app
           mkdir -p dist/Payload
           cp -R apple/build/Build/Products/Release-iphoneos/Cpotify.app dist/Payload/
           cd dist
