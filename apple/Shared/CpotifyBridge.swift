@@ -51,6 +51,17 @@ struct SearchResponse: Codable {
     let playlists: [PlaylistItem]?
 }
 
+struct WaveResponse: Codable {
+    let ok: Bool
+    let error: String?
+    let tracks: [TrackItem]?
+}
+
+struct OkResponse: Codable {
+    let ok: Bool
+    let error: String?
+}
+
 struct PlaylistDetailResponse: Codable {
     let ok: Bool
     let error: String?
@@ -90,6 +101,77 @@ struct LyricLine: Identifiable, Equatable {
     let text: String
 }
 
+enum RepeatMode: Int {
+    case off = 0
+    case all = 1
+    case one = 2
+
+    var next: RepeatMode {
+        RepeatMode(rawValue: (rawValue + 1) % 3) ?? .off
+    }
+}
+
+struct JamMemberDTO: Codable, Identifiable, Equatable {
+    var id: UInt64 { sc_user_id }
+    let sc_user_id: UInt64
+    let username: String
+    let avatar_url: String?
+    let is_host: Bool
+}
+
+struct JamTrackDTO: Codable, Equatable {
+    let id: UInt64
+    let urn: String?
+    let title: String
+    let artist: String
+    let artwork_url: String?
+    let permalink_url: String?
+    let duration_ms: UInt64
+
+    func toTrackItem() -> TrackItem {
+        let spUri: String
+        if let urn, urn.hasPrefix("spotify:track:") {
+            spUri = urn
+        } else if let link = permalink_url, let part = link.components(separatedBy: "/track/").last?.components(separatedBy: "?").first, !part.isEmpty {
+            spUri = "spotify:track:\(part)"
+        } else {
+            spUri = urn ?? ""
+        }
+        let spId = spUri.components(separatedBy: ":").last ?? "\(id)"
+        return TrackItem(
+            uri: spUri,
+            id: spId,
+            title: title,
+            artist: artist,
+            album: "",
+            art: artwork_url ?? "",
+            duration_ms: duration_ms
+        )
+    }
+}
+
+struct JamRoomDTO: Codable, Equatable {
+    let code: String
+    let revision: UInt64
+    let host_user_id: UInt64
+    let guests_can_add_to_queue: Bool
+    let current_track: JamTrackDTO?
+    let is_playing: Bool
+    let position_ms: UInt64
+    let queue: [JamTrackDTO]
+    let members: [JamMemberDTO]
+}
+
+struct PlayHistoryRecord: Codable, Identifiable {
+    var id: String { uri }
+    let uri: String
+    let title: String
+    let artist: String
+    let art: String
+    var playCount: Int
+    var listenedSecs: Double
+}
+
 enum CpotifyFFI {
     private static func takeString(_ ptr: UnsafeMutablePointer<CChar>?) -> String {
         guard let ptr else { return "{}" }
@@ -105,13 +187,8 @@ enum CpotifyFFI {
         dir.path.withCString { _ = cpotify_init($0) }
     }
 
-    static func hasSession() -> Bool {
-        cpotify_has_session() == 1
-    }
-
-    static func logout() {
-        _ = cpotify_logout()
-    }
+    static func hasSession() -> Bool { cpotify_has_session() == 1 }
+    static func logout() { _ = cpotify_logout() }
 
     static func startOAuth() -> OAuthStartResponse? {
         let json = takeString(cpotify_start_oauth_json())
@@ -136,6 +213,16 @@ enum CpotifyFFI {
     static func fetchPlaylist(_ uri: String) -> PlaylistDetailResponse? {
         let json = uri.withCString { takeString(cpotify_get_playlist_json($0)) }
         return try? JSONDecoder().decode(PlaylistDetailResponse.self, from: Data(json.utf8))
+    }
+
+    static func fetchWave(_ seedUri: String) -> WaveResponse? {
+        let json = seedUri.withCString { takeString(cpotify_get_wave_json($0)) }
+        return try? JSONDecoder().decode(WaveResponse.self, from: Data(json.utf8))
+    }
+
+    static func setLike(_ trackUri: String, liked: Bool) -> OkResponse? {
+        let json = trackUri.withCString { takeString(cpotify_set_like_json($0, liked ? 1 : 0)) }
+        return try? JSONDecoder().decode(OkResponse.self, from: Data(json.utf8))
     }
 
     static func fetchLyrics(artist: String, title: String, durationMs: UInt64) -> LyricsResponse? {
@@ -178,9 +265,11 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     @Published var user: UserDTO?
     @Published var likedTracks: [TrackItem] = []
+    @Published var likedUris: Set<String> = []
     @Published var recentTracks: [TrackItem] = []
     @Published var playlists: [PlaylistItem] = []
     @Published var homeLoading = false
+    @Published var waveLoading = false
 
     @Published var searchQuery = ""
     @Published var searchTracks: [TrackItem] = []
@@ -195,15 +284,33 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var playbackError: String?
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
+    @Published var shuffleEnabled = false
+    @Published var repeatMode: RepeatMode = .off
 
     @Published var syncedLyrics: [LyricLine] = []
     @Published var plainLyrics: String = ""
     @Published var showNowPlaying = false
+    @Published var showRecap = false
+
+    // Jam state
+    @Published var jamConnected = false
+    @Published var jamRoom: JamRoomDTO?
+    @Published var jamError: String?
+    @Published var jamJoinCode = ""
+    @Published var jamToast: String?
+
+    // Local listening stats for Year Recap
+    @Published var playHistory: [PlayHistoryRecord] = []
 
     private var player: AVAudioPlayer?
     private var progressTimer: Timer?
     private var playGeneration: Int = 0
     private var currentArtwork: MPMediaItemArtwork?
+    private var wsTask: URLSessionWebSocketTask?
+    private var wsPingTimer: Timer?
+    private var localUserId: UInt64 = 1
+    private var applyingJamSync = false
+
     #if os(iOS)
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
     private var isInForeground: Bool = true
@@ -211,6 +318,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     override init() {
         super.init()
+        loadPlayHistory()
         activateAudioSession()
         configureRemoteCommands()
         #if os(iOS)
@@ -282,15 +390,77 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
+    var jamIsHost: Bool {
+        guard let room = jamRoom else { return false }
+        return room.host_user_id == localUserId
+    }
+
+    var totalListenedMinutes: Int {
+        let histMins = Int(playHistory.reduce(0.0) { $0 + $1.listenedSecs } / 60.0)
+        if histMins > 0 { return histMins }
+        return max(1, likedTracks.count * 3)
+    }
+
+    var topRecapTracks: [TrackItem] {
+        if !playHistory.isEmpty {
+            return playHistory
+                .sorted { $0.playCount > $1.playCount }
+                .prefix(5)
+                .map { TrackItem(uri: $0.uri, id: $0.uri, title: $0.title, artist: $0.artist, album: "", art: $0.art, duration_ms: 180000) }
+        }
+        let base = !recentTracks.isEmpty ? recentTracks : likedTracks
+        return Array(base.prefix(5))
+    }
+
+    var topRecapArtists: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        if !playHistory.isEmpty {
+            for h in playHistory {
+                counts[h.artist, default: 0] += h.playCount
+            }
+        } else {
+            for t in (recentTracks + likedTracks) {
+                counts[t.artist, default: 0] += 1
+            }
+        }
+        return counts
+            .map { ($0.key, $0.value) }
+            .sorted { $0.1 > $1.1 }
+            .prefix(5)
+            .map { $0 }
+    }
+
+    private func loadPlayHistory() {
+        if let data = UserDefaults.standard.data(forKey: "cpotify_play_history"),
+           let list = try? JSONDecoder().decode([PlayHistoryRecord].self, from: data) {
+            self.playHistory = list
+        }
+    }
+
+    private func recordPlay(_ track: TrackItem) {
+        if let idx = playHistory.firstIndex(where: { $0.uri == track.uri }) {
+            playHistory[idx].playCount += 1
+            playHistory[idx].listenedSecs += max(30, track.durationSecs)
+        } else {
+            playHistory.append(PlayHistoryRecord(
+                uri: track.uri,
+                title: track.title,
+                artist: track.artist,
+                art: track.art,
+                playCount: 1,
+                listenedSecs: max(30, track.durationSecs)
+            ))
+        }
+        if let data = try? JSONEncoder().encode(playHistory) {
+            UserDefaults.standard.set(data, forKey: "cpotify_play_history")
+        }
+    }
+
     private func activateAudioSession() {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true, options: [])
-        } catch {
-            // Best-effort activation
-        }
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true, options: [])
         #endif
     }
 
@@ -342,8 +512,6 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             await MainActor.run {
                 #if os(iOS)
-                // Open inside in-app SFSafariViewController so Cpotify stays foreground
-                // and auto-dismisses the sheet the instant Spotify redirects back.
                 self.oauthSheetURL = url
                 #elseif os(macOS)
                 NSWorkspace.shared.open(url)
@@ -378,11 +546,13 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func logout() {
+        disconnectJam()
         stopPlayback()
         CpotifyFFI.logout()
         isAuthenticated = false
         user = nil
         likedTracks = []
+        likedUris = []
         recentTracks = []
         playlists = []
     }
@@ -396,10 +566,46 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 if let res, res.ok {
                     self.user = res.user
                     self.likedTracks = res.liked ?? []
+                    self.likedUris = Set(self.likedTracks.map(\.uri))
                     self.playlists = res.playlists ?? []
                     self.recentTracks = res.recents ?? []
+                    if let name = res.user?.name, !name.isEmpty {
+                        self.localUserId = Self.stableId(from: name)
+                    }
+                    self.connectJamIfNeeded()
                 }
             }
+        }
+    }
+
+    func startMyWave() {
+        guard !waveLoading else { return }
+        let seed = currentTrack?.uri ?? likedTracks.first?.uri ?? recentTracks.first?.uri ?? ""
+        guard !seed.isEmpty else { return }
+        waveLoading = true
+        Task.detached {
+            let res = CpotifyFFI.fetchWave(seed)
+            await MainActor.run {
+                self.waveLoading = false
+                if let tracks = res?.tracks, !tracks.isEmpty {
+                    self.play(track: tracks[0], in: tracks)
+                }
+            }
+        }
+    }
+
+    func toggleLike(_ track: TrackItem) {
+        let wasLiked = likedUris.contains(track.uri)
+        if wasLiked {
+            likedUris.remove(track.uri)
+            likedTracks.removeAll { $0.uri == track.uri }
+        } else {
+            likedUris.insert(track.uri)
+            likedTracks.insert(track, at: 0)
+        }
+        let uri = track.uri
+        Task.detached {
+            _ = CpotifyFFI.setLike(uri, liked: !wasLiked)
         }
     }
 
@@ -432,12 +638,29 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             queueIndex = 0
         }
         startCurrentTrack()
+        if jamRoom != nil && jamIsHost && !applyingJamSync {
+            sendJamPlayTrack(track, posMs: 0, isPlaying: true)
+        }
     }
 
     func playNext() {
         guard !queue.isEmpty else { return }
-        queueIndex = (queueIndex + 1) % queue.count
+        if repeatMode == .one {
+            seek(to: 0)
+            resume()
+            return
+        }
+        if shuffleEnabled && queue.count > 1 {
+            var nextIdx = Int.random(in: 0..<queue.count)
+            if nextIdx == queueIndex { nextIdx = (queueIndex + 1) % queue.count }
+            queueIndex = nextIdx
+        } else {
+            queueIndex = (queueIndex + 1) % queue.count
+        }
         startCurrentTrack()
+        if let tr = currentTrack, jamRoom != nil && jamIsHost && !applyingJamSync {
+            sendJamPlayTrack(tr, posMs: 0, isPlaying: true)
+        }
     }
 
     func playPrev() {
@@ -448,6 +671,9 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
         queueIndex = (queueIndex - 1 + queue.count) % queue.count
         startCurrentTrack()
+        if let tr = currentTrack, jamRoom != nil && jamIsHost && !applyingJamSync {
+            sendJamPlayTrack(tr, posMs: 0, isPlaying: true)
+        }
     }
 
     func togglePlayPause() {
@@ -458,6 +684,9 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player?.pause()
         isPlaying = false
         updateNowPlayingInfo()
+        if jamRoom != nil && jamIsHost && !applyingJamSync {
+            sendJamSetPlaying(false, posMs: UInt64(currentTime * 1000))
+        }
     }
 
     func resume() {
@@ -469,6 +698,9 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player.play()
         isPlaying = true
         updateNowPlayingInfo()
+        if jamRoom != nil && jamIsHost && !applyingJamSync {
+            sendJamSetPlaying(true, posMs: UInt64(currentTime * 1000))
+        }
     }
 
     func seek(to seconds: Double) {
@@ -477,6 +709,9 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player.currentTime = clamped
         currentTime = clamped
         updateNowPlayingInfo()
+        if jamRoom != nil && jamIsHost && !applyingJamSync {
+            sendJamSeek(posMs: UInt64(clamped * 1000))
+        }
     }
 
     func stopPlayback() {
@@ -493,7 +728,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
-    private func startCurrentTrack() {
+    private func startCurrentTrack(initialSeek: Double = 0, autoPlay: Bool = true) {
         guard queue.indices.contains(queueIndex) else { return }
         let track = queue[queueIndex]
         playGeneration += 1
@@ -504,7 +739,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player = nil
         currentTrack = track
         currentArtwork = nil
-        currentTime = 0
+        currentTime = initialSeek
         duration = track.durationSecs
         isPlaying = false
         isBuffering = true
@@ -512,6 +747,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         syncedLyrics = []
         plainLyrics = ""
 
+        recordPlay(track)
         updateNowPlayingInfo()
         loadArtwork(for: track, generation: gen)
         loadLyrics(for: track)
@@ -553,10 +789,15 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     let avp = try AVAudioPlayer(contentsOf: url)
                     avp.delegate = self
                     avp.prepareToPlay()
-                    avp.play()
+                    if initialSeek > 0.5 && initialSeek < avp.duration {
+                        avp.currentTime = initialSeek
+                    }
+                    if autoPlay {
+                        avp.play()
+                    }
                     self.player = avp
                     self.duration = avp.duration > 0 ? avp.duration : track.durationSecs
-                    self.isPlaying = true
+                    self.isPlaying = autoPlay
                     self.startProgressTimer()
                     self.updateNowPlayingInfo()
                 } catch {
@@ -565,6 +806,203 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
         }
     }
+
+    // MARK: - Cpotify Jam WebSocket (compatible with Windows Cpotify)
+
+    func connectJamIfNeeded() {
+        guard wsTask == nil, let url = URL(string: "wss://cpotify.legitplayer.club/ws") else { return }
+        let task = URLSession.shared.webSocketTask(with: url)
+        self.wsTask = task
+        task.resume()
+        sendWS([
+            "type": "hello",
+            "sc_user_id": localUserId,
+            "username": user?.name ?? "iPhone",
+            "avatar_url": user?.avatar ?? "",
+            "app_version": "1.0.0-ios"
+        ])
+        wsPingTimer?.invalidate()
+        wsPingTimer = Timer.scheduledTimer(withTimeInterval: 12.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.sendWS(["type": "ping", "client_ts_ms": UInt64(Date().timeIntervalSince1970 * 1000)])
+            }
+        }
+        listenWS()
+    }
+
+    func disconnectJam() {
+        wsPingTimer?.invalidate()
+        wsPingTimer = nil
+        wsTask?.cancel(with: .goingAway, reason: nil)
+        wsTask = nil
+        jamConnected = false
+        jamRoom = nil
+    }
+
+    func createJamRoom() {
+        jamError = nil
+        connectJamIfNeeded()
+        var payload: [String: Any] = [
+            "type": "jam_create",
+            "is_playing": isPlaying,
+            "position_ms": UInt64(currentTime * 1000),
+            "guests_can_add_to_queue": true,
+            "queue": []
+        ]
+        if let tr = currentTrack {
+            payload["track"] = jamTrackDict(tr)
+        }
+        sendWS(payload)
+    }
+
+    func joinJamRoom(code: String) {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !clean.isEmpty else { return }
+        jamError = nil
+        connectJamIfNeeded()
+        sendWS(["type": "jam_join", "code": clean])
+    }
+
+    func leaveJamRoom() {
+        sendWS(["type": "jam_leave"])
+        jamRoom = nil
+    }
+
+    func endJamRoom() {
+        sendWS(["type": "jam_end"])
+        jamRoom = nil
+    }
+
+    private func sendJamPlayTrack(_ tr: TrackItem, posMs: UInt64, isPlaying: Bool) {
+        sendWS([
+            "type": "jam_play_track",
+            "track": jamTrackDict(tr),
+            "position_ms": posMs,
+            "is_playing": isPlaying
+        ])
+    }
+
+    private func sendJamSetPlaying(_ playing: Bool, posMs: UInt64) {
+        sendWS([
+            "type": "jam_set_playing",
+            "is_playing": playing,
+            "position_ms": posMs
+        ])
+    }
+
+    private func sendJamSeek(posMs: UInt64) {
+        sendWS(["type": "jam_seek", "position_ms": posMs])
+    }
+
+    private func jamTrackDict(_ tr: TrackItem) -> [String: Any] {
+        [
+            "id": Self.stableId(from: tr.uri),
+            "urn": tr.uri,
+            "title": tr.title,
+            "artist": tr.artist,
+            "artwork_url": tr.art,
+            "permalink_url": "https://open.spotify.com/track/\(tr.id)",
+            "duration_ms": tr.duration_ms
+        ]
+    }
+
+    private func sendWS(_ dict: [String: Any]) {
+        guard let wsTask,
+              let data = try? JSONSerialization.data(withJSONObject: dict),
+              let text = String(data: data, encoding: .utf8) else { return }
+        wsTask.send(.string(text)) { _ in }
+    }
+
+    private func listenWS() {
+        wsTask?.receive { [weak self] result in
+            Task { @MainActor in
+                guard let self else { return }
+                switch result {
+                case .success(let message):
+                    if case .string(let text) = message {
+                        self.handleWSMessage(text)
+                    }
+                    self.listenWS()
+                case .failure:
+                    self.jamConnected = false
+                    self.wsTask = nil
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    if self.isAuthenticated {
+                        self.connectJamIfNeeded()
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleWSMessage(_ text: String) {
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = obj["type"] as? String else { return }
+        switch type {
+        case "welcome":
+            jamConnected = true
+        case "error":
+            jamError = obj["message"] as? String ?? "Ошибка Jam"
+        case "room_closed":
+            jamRoom = nil
+            jamToast = obj["reason"] as? String ?? "Комната закрыта"
+        case "jam_left":
+            jamRoom = nil
+        case "jam_state":
+            if let roomObj = obj["room"],
+               let roomData = try? JSONSerialization.data(withJSONObject: roomObj),
+               let room = try? JSONDecoder().decode(JamRoomDTO.self, from: roomData) {
+                self.jamRoom = room
+                if !self.jamIsHost {
+                    applyGuestJamRoom(room)
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    private func applyGuestJamRoom(_ room: JamRoomDTO) {
+        guard let jtr = room.current_track else { return }
+        let item = jtr.toTrackItem()
+        guard !item.uri.isEmpty else { return }
+        applyingJamSync = true
+        defer { applyingJamSync = false }
+
+        let targetSec = Double(room.position_ms) / 1000.0
+        if currentTrack?.uri != item.uri {
+            queue = [item] + room.queue.map { $0.toTrackItem() }
+            queueIndex = 0
+            startCurrentTrack(initialSeek: targetSec, autoPlay: room.is_playing)
+        } else {
+            if abs(currentTime - targetSec) > 1.2 {
+                player?.currentTime = targetSec
+                currentTime = targetSec
+            }
+            if room.is_playing && !isPlaying {
+                activateAudioSession()
+                player?.play()
+                isPlaying = true
+                updateNowPlayingInfo()
+            } else if !room.is_playing && isPlaying {
+                player?.pause()
+                isPlaying = false
+                updateNowPlayingInfo()
+            }
+        }
+    }
+
+    private static func stableId(from str: String) -> UInt64 {
+        var h: UInt64 = 1469598103934665603
+        for b in str.utf8 {
+            h ^= UInt64(b)
+            h = h &* 1099511628211
+        }
+        return (h & ((1 << 50) - 1)) | 1
+    }
+
+    // MARK: - Artwork & Lyrics
 
     private func loadArtwork(for track: TrackItem, generation: Int) {
         guard let url = URL(string: track.art), !track.art.isEmpty else { return }

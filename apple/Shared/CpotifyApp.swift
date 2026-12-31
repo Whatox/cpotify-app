@@ -1,5 +1,11 @@
 import SwiftUI
 
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
 extension Color {
     static let cpBg = Color(red: 0.067, green: 0.063, blue: 0.071)
     static let cpGlass = Color.white.opacity(0.065)
@@ -10,6 +16,15 @@ extension Color {
     static let cpAccent = Color(red: 1.0, green: 0.49, blue: 0.27)
 }
 
+func copyToClipboard(_ text: String) {
+    #if os(iOS)
+    UIPasteboard.general.string = text
+    #elseif os(macOS)
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    #endif
+}
+
 struct CpotifyEmblem: View {
     var size: CGFloat = 44
 
@@ -18,7 +33,6 @@ struct CpotifyEmblem: View {
             Circle()
                 .trim(from: 0.11, to: 0.89)
                 .stroke(Color.cpAccent, style: StrokeStyle(lineWidth: size * 0.12, lineCap: .round))
-                .rotationEffect(.degrees(0))
                 .frame(width: size * 0.72, height: size * 0.72)
             HStack(spacing: size * 0.06) {
                 Capsule().fill(Color.cpAccent).frame(width: size * 0.09, height: size * 0.26)
@@ -107,14 +121,15 @@ struct RootView: View {
             set: { if !$0 { store.oauthSheetURL = nil; store.authLoading = false } }
         )) {
             if let url = store.oauthSheetURL {
-                SafariAuthSheet(url: url)
-                    .ignoresSafeArea()
+                SafariAuthSheet(url: url).ignoresSafeArea()
             }
         }
         #endif
         .sheet(isPresented: $store.showNowPlaying) {
-            NowPlayingSheet()
-                .environmentObject(store)
+            NowPlayingSheet().environmentObject(store)
+        }
+        .sheet(isPresented: $store.showRecap) {
+            YearRecapSheet().environmentObject(store)
         }
     }
 }
@@ -138,27 +153,21 @@ struct LoginView: View {
                     Text("Вход в Cpotify")
                         .font(.system(size: 28, weight: .bold))
                         .foregroundColor(.cpText)
-                    Text("Подключи Spotify, чтобы слушать библиотеку, плейлисты и синхронизированные тексты.")
+                    Text("Подключи Spotify, чтобы слушать библиотеку, Мою волну, Jam и итоги года.")
                         .font(.subheadline)
                         .foregroundColor(.cpMuted)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 8)
                 }
 
                 if let err = store.authError {
-                    Text(err)
-                        .font(.footnote)
-                        .foregroundColor(.red.opacity(0.9))
-                        .multilineTextAlignment(.center)
+                    Text(err).font(.footnote).foregroundColor(.red.opacity(0.9)).multilineTextAlignment(.center)
                 }
 
                 Button {
                     store.startLogin()
                 } label: {
                     HStack(spacing: 10) {
-                        if store.authLoading {
-                            ProgressView().tint(.black)
-                        }
+                        if store.authLoading { ProgressView().tint(.black) }
                         Text(store.authLoading ? "Подключаем Spotify..." : "Войти через Spotify")
                             .font(.headline)
                     }
@@ -200,9 +209,12 @@ struct MainShellView: View {
                 NavigationStack { SearchTabView() }
                     .tabItem { Label("Поиск", systemImage: "magnifyingglass") }
                     .tag(1)
+                NavigationStack { JamTabView() }
+                    .tabItem { Label("Jam", systemImage: "person.2.wave.2.fill") }
+                    .tag(2)
                 NavigationStack { LibraryTabView() }
                     .tabItem { Label("Медиатека", systemImage: "music.note.list") }
-                    .tag(2)
+                    .tag(3)
             }
             .tint(.cpAccent)
             #else
@@ -210,7 +222,8 @@ struct MainShellView: View {
                 List(selection: $selectedTab) {
                     Label("Главная", systemImage: "house.fill").tag(0)
                     Label("Поиск", systemImage: "magnifyingglass").tag(1)
-                    Label("Медиатека", systemImage: "music.note.list").tag(2)
+                    Label("Jam", systemImage: "person.2.wave.2.fill").tag(2)
+                    Label("Медиатека", systemImage: "music.note.list").tag(3)
                 }
                 .listStyle(.sidebar)
                 .navigationTitle("Cpotify")
@@ -218,6 +231,7 @@ struct MainShellView: View {
                 NavigationStack {
                     if selectedTab == 0 { HomeTabView() }
                     else if selectedTab == 1 { SearchTabView() }
+                    else if selectedTab == 2 { JamTabView() }
                     else { LibraryTabView() }
                 }
             }
@@ -242,7 +256,7 @@ struct HomeTabView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 12) {
                     if let av = store.user?.avatar, !av.isEmpty {
                         CoverImage(url: av, size: 42, radius: 21)
@@ -274,6 +288,69 @@ struct HomeTabView: View {
                             .frame(width: 36, height: 36)
                             .background(Color.cpGlass, in: Circle())
                             .overlay(Circle().stroke(Color.cpRim, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // My Wave + Year Recap hero cards
+                HStack(spacing: 12) {
+                    Button {
+                        store.startMyWave()
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Image(systemName: "waveform.path.ecg")
+                                    .font(.title3)
+                                    .foregroundColor(.cpAccent)
+                                Spacer()
+                                if store.waveLoading { ProgressView().tint(.cpAccent) }
+                            }
+                            Text("Моя волна")
+                                .font(.headline.bold())
+                                .foregroundColor(.cpText)
+                            Text("Под твой вкус")
+                                .font(.caption)
+                                .foregroundColor(.cpMuted)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.cpAccent.opacity(0.24), Color.cpGlass],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.cpAccent.opacity(0.4), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.showRecap = true
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .font(.title3)
+                                .foregroundColor(.yellow)
+                            Text("Итоги года")
+                                .font(.headline.bold())
+                                .foregroundColor(.cpText)
+                            Text("\(store.totalListenedMinutes) мин · Топ")
+                                .font(.caption)
+                                .foregroundColor(.cpMuted)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            LinearGradient(
+                                colors: [Color.purple.opacity(0.28), Color.cpGlass],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.purple.opacity(0.42), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                 }
@@ -350,6 +427,311 @@ struct HomeTabView: View {
     }
 }
 
+struct JamTabView: View {
+    @EnvironmentObject var store: CpotifyStore
+    @State private var copiedHint = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Cpotify Jam")
+                            .font(.title.bold())
+                            .foregroundColor(.cpText)
+                        Text("Совместное прослушивание с ПК и телефона")
+                            .font(.subheadline)
+                            .foregroundColor(.cpMuted)
+                    }
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(store.jamConnected ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(store.jamConnected ? "Онлайн" : "Подключение...")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.cpMuted)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.cpGlass, in: Capsule())
+                }
+
+                if let err = store.jamError {
+                    Text(err)
+                        .font(.footnote)
+                        .foregroundColor(.red)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                }
+
+                if let room = store.jamRoom {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Код комнаты")
+                                    .font(.caption)
+                                    .foregroundColor(.cpMuted)
+                                Text(room.code)
+                                    .font(.system(size: 28, weight: .bold, design: .monospaced))
+                                    .foregroundColor(.cpAccent)
+                            }
+                            Spacer()
+                            Button {
+                                copyToClipboard("https://cpotify.legitplayer.club/jam/\(room.code)")
+                                copiedHint = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copiedHint = false }
+                            } label: {
+                                Text(copiedHint ? "Скопировано" : "Ссылка")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.cpText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Color.cpGlassHi, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                copyToClipboard(room.code)
+                                copiedHint = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copiedHint = false }
+                            } label: {
+                                Text("Код")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.cpText)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 8)
+                                    .background(Color.cpGlassHi, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(16)
+                        .background(Color.cpGlass, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                        if let jtr = room.current_track {
+                            HStack(spacing: 12) {
+                                CoverImage(url: jtr.artwork_url ?? "", size: 52, radius: 10)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(jtr.title).font(.headline).foregroundColor(.cpText).lineLimit(1)
+                                    Text(jtr.artist).font(.caption).foregroundColor(.cpMuted).lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: room.is_playing ? "waveform" : "pause.fill")
+                                    .foregroundColor(.cpAccent)
+                            }
+                            .padding(12)
+                            .background(Color.cpGlass, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Участники · \(room.members.count)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.cpMuted)
+                            ForEach(room.members) { m in
+                                HStack(spacing: 10) {
+                                    CoverImage(url: m.avatar_url ?? "", size: 32, radius: 16)
+                                    Text(m.username).font(.subheadline.weight(.medium)).foregroundColor(.cpText)
+                                    Spacer()
+                                    if m.is_host {
+                                        Text("Хост")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundColor(.cpAccent)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(Color.cpAccent.opacity(0.18), in: Capsule())
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color.cpGlass, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                        }
+
+                        Button {
+                            if store.jamIsHost { store.endJamRoom() } else { store.leaveJamRoom() }
+                        } label: {
+                            Text(store.jamIsHost ? "Завершить Jam" : "Выйти из Jam")
+                                .font(.headline)
+                                .foregroundColor(.red)
+                                .frame(maxWidth: .infinity, minHeight: 48)
+                                .background(Color.red.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } else {
+                    VStack(spacing: 14) {
+                        Button {
+                            store.createJamRoom()
+                        } label: {
+                            Label("Создать комнату Jam", systemImage: "plus.circle.fill")
+                                .font(.headline)
+                                .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .background(Color.cpAccent, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        HStack(spacing: 10) {
+                            TextField("Код комнаты (например EB6BQK)", text: $store.jamJoinCode)
+                                .textFieldStyle(.plain)
+                                .foregroundColor(.cpText)
+                                .padding(12)
+                                .background(Color.cpGlass, in: RoundedRectangle(cornerRadius: 14))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cpRim, lineWidth: 1))
+                            Button {
+                                store.joinJamRoom(code: store.jamJoinCode)
+                            } label: {
+                                Text("Войти")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundColor(.cpText)
+                                    .padding(.horizontal, 18)
+                                    .frame(height: 44)
+                                    .background(Color.cpGlassHi, in: RoundedRectangle(cornerRadius: 14))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(18)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+                }
+            }
+            .padding(18)
+            .padding(.bottom, 100)
+        }
+        .background(Color.clear)
+        .onAppear { store.connectJamIfNeeded() }
+    }
+}
+
+struct YearRecapSheet: View {
+    @EnvironmentObject var store: CpotifyStore
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.18, green: 0.08, blue: 0.24), Color.cpBg, Color(red: 0.22, green: 0.10, blue: 0.05)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                HStack {
+                    CpotifyEmblem(size: 30)
+                    Text("Итоги года Cpotify")
+                        .font(.headline.bold())
+                        .foregroundColor(.cpText)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .foregroundColor(.cpText)
+                            .frame(width: 34, height: 34)
+                            .background(Color.cpGlass, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+
+                ScrollView {
+                    VStack(spacing: 16) {
+                        // Stat summary card
+                        VStack(spacing: 10) {
+                            Text("Твой год в музыке")
+                                .font(.title2.bold())
+                                .foregroundColor(.cpText)
+                            HStack(spacing: 16) {
+                                StatPill(value: "\(store.totalListenedMinutes)", label: "минут")
+                                StatPill(value: "\(store.likedTracks.count)", label: "любимых")
+                                StatPill(value: "\(store.playlists.count)", label: "плейлистов")
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: .infinity)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                        // Top tracks
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Топ треков")
+                                .font(.title3.bold())
+                                .foregroundColor(.cpText)
+                            ForEach(Array(store.topRecapTracks.enumerated()), id: \.element.uri) { idx, tr in
+                                HStack(spacing: 12) {
+                                    Text("#\(idx + 1)")
+                                        .font(.headline.bold())
+                                        .foregroundColor(.cpAccent)
+                                        .frame(width: 28)
+                                    CoverImage(url: tr.art, size: 46, radius: 10)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(tr.title).font(.subheadline.weight(.semibold)).foregroundColor(.cpText).lineLimit(1)
+                                        Text(tr.artist).font(.caption).foregroundColor(.cpMuted).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        store.play(track: tr, in: store.topRecapTracks)
+                                        dismiss()
+                                    } label: {
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.title2)
+                                            .foregroundColor(.cpAccent)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .padding(18)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                        // Top artists
+                        if !store.topRecapArtists.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Топ исполнителей")
+                                    .font(.title3.bold())
+                                    .foregroundColor(.cpText)
+                                ForEach(Array(store.topRecapArtists.enumerated()), id: \.offset) { idx, pair in
+                                    HStack {
+                                        Text("\(idx + 1). \(pair.name)")
+                                            .font(.body.weight(.medium))
+                                            .foregroundColor(.cpText)
+                                        Spacer()
+                                        Text("\(pair.count) тр.")
+                                            .font(.caption)
+                                            .foregroundColor(.cpMuted)
+                                    }
+                                    .padding(.vertical, 4)
+                                }
+                            }
+                            .padding(18)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+                        }
+                    }
+                    .padding(18)
+                }
+            }
+        }
+    }
+}
+
+struct StatPill: View {
+    let value: String
+    let label: String
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(value).font(.title2.bold()).foregroundColor(.cpAccent)
+            Text(label).font(.caption).foregroundColor(.cpMuted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .background(Color.cpGlass, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
 struct SearchTabView: View {
     @EnvironmentObject var store: CpotifyStore
 
@@ -410,19 +792,11 @@ struct LibraryTabView: View {
                         HStack(spacing: 12) {
                             CoverImage(url: pl.art, size: 54, radius: 12)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(pl.title)
-                                    .font(.body.weight(.semibold))
-                                    .foregroundColor(.cpText)
-                                    .lineLimit(1)
-                                Text(pl.owner.isEmpty ? "Spotify" : pl.owner)
-                                    .font(.caption)
-                                    .foregroundColor(.cpMuted)
-                                    .lineLimit(1)
+                                Text(pl.title).font(.body.weight(.semibold)).foregroundColor(.cpText).lineLimit(1)
+                                Text(pl.owner.isEmpty ? "Spotify" : pl.owner).font(.caption).foregroundColor(.cpMuted).lineLimit(1)
                             }
                             Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor(.cpMuted)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundColor(.cpMuted)
                         }
                         .padding(10)
                         .background(Color.cpGlass, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -457,17 +831,11 @@ struct PlaylistDetailView: View {
                         CoverImage(url: art.isEmpty ? playlist.art : art, size: 118, radius: 18)
                             .shadow(color: .black.opacity(0.4), radius: 16, y: 8)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(title.isEmpty ? playlist.title : title)
-                                .font(.title2.bold())
-                                .foregroundColor(.cpText)
-                            Text(owner.isEmpty ? playlist.owner : owner)
-                                .font(.subheadline)
-                                .foregroundColor(.cpMuted)
+                            Text(title.isEmpty ? playlist.title : title).font(.title2.bold()).foregroundColor(.cpText)
+                            Text(owner.isEmpty ? playlist.owner : owner).font(.subheadline).foregroundColor(.cpMuted)
                             HStack(spacing: 10) {
                                 Button {
-                                    if let first = tracks.first {
-                                        store.play(track: first, in: tracks)
-                                    }
+                                    if let first = tracks.first { store.play(track: first, in: tracks) }
                                 } label: {
                                     Label("Слушать", systemImage: "play.fill")
                                         .font(.subheadline.weight(.semibold))
@@ -480,9 +848,7 @@ struct PlaylistDetailView: View {
                                 .buttonStyle(.plain)
                                 Button {
                                     let shuf = tracks.shuffled()
-                                    if let first = shuf.first {
-                                        store.play(track: first, in: shuf)
-                                    }
+                                    if let first = shuf.first { store.play(track: first, in: shuf) }
                                 } label: {
                                     Image(systemName: "shuffle")
                                         .foregroundColor(.cpText)
@@ -501,9 +867,7 @@ struct PlaylistDetailView: View {
                         ProgressView().frame(maxWidth: .infinity, minHeight: 120)
                     } else {
                         LazyVStack(spacing: 8) {
-                            ForEach(tracks) { tr in
-                                TrackRow(track: tr, list: tracks)
-                            }
+                            ForEach(tracks) { tr in TrackRow(track: tr, list: tracks) }
                         }
                     }
                 }
@@ -531,37 +895,51 @@ struct TrackRow: View {
     let list: [TrackItem]
 
     var isCurrent: Bool { store.currentTrack?.uri == track.uri }
+    var isLiked: Bool { store.likedUris.contains(track.uri) }
 
     var body: some View {
-        Button {
-            store.play(track: track, in: list)
-        } label: {
-            HStack(spacing: 12) {
-                CoverImage(url: track.art, size: 46, radius: 10)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(track.title)
-                        .font(.body.weight(isCurrent ? .bold : .medium))
-                        .foregroundColor(isCurrent ? .cpAccent : .cpText)
-                        .lineLimit(1)
-                    Text(track.artist)
-                        .font(.caption)
-                        .foregroundColor(.cpMuted)
-                        .lineLimit(1)
+        HStack(spacing: 12) {
+            Button {
+                store.play(track: track, in: list)
+            } label: {
+                HStack(spacing: 12) {
+                    CoverImage(url: track.art, size: 46, radius: 10)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(track.title)
+                            .font(.body.weight(isCurrent ? .bold : .medium))
+                            .foregroundColor(isCurrent ? .cpAccent : .cpText)
+                            .lineLimit(1)
+                        Text(track.artist)
+                            .font(.caption)
+                            .foregroundColor(.cpMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer()
                 }
-                Spacer()
-                Text(formatSecs(track.durationSecs))
-                    .font(.caption.monospacedDigit())
-                    .foregroundColor(.cpMuted)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(isCurrent ? Color.cpGlassHi : Color.cpGlass, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .stroke(isCurrent ? Color.cpAccent.opacity(0.45) : Color.cpRim.opacity(0.6), lineWidth: 0.8)
-            )
+            .buttonStyle(.plain)
+
+            Button {
+                store.toggleLike(track)
+            } label: {
+                Image(systemName: isLiked ? "heart.fill" : "heart")
+                    .font(.subheadline)
+                    .foregroundColor(isLiked ? .pink : .cpMuted)
+                    .padding(6)
+            }
+            .buttonStyle(.plain)
+
+            Text(formatSecs(track.durationSecs))
+                .font(.caption.monospacedDigit())
+                .foregroundColor(.cpMuted)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(isCurrent ? Color.cpGlassHi : Color.cpGlass, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(isCurrent ? Color.cpAccent.opacity(0.45) : Color.cpRim.opacity(0.6), lineWidth: 0.8)
+        )
     }
 }
 
@@ -573,10 +951,7 @@ struct MiniPlayerBar: View {
             HStack(spacing: 12) {
                 CoverImage(url: tr.art, size: 42, radius: 10)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(tr.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(.cpText)
-                        .lineLimit(1)
+                    Text(tr.title).font(.subheadline.weight(.semibold)).foregroundColor(.cpText).lineLimit(1)
                     Text(store.playbackError ?? (store.isBuffering ? "Загрузка..." : tr.artist))
                         .font(.caption)
                         .foregroundColor(store.playbackError != nil ? .red : .cpMuted)
@@ -614,17 +989,15 @@ struct MiniPlayerBar: View {
 
 struct NowPlayingSheet: View {
     @EnvironmentObject var store: CpotifyStore
-    @State private var showLyrics = false
+    @State private var mode = 0 // 0 = Cover, 1 = Lyrics, 2 = Queue
 
     var body: some View {
         ZStack {
             AmbientBackdrop(artURL: store.currentTrack?.art)
 
-            VStack(spacing: 18) {
+            VStack(spacing: 16) {
                 HStack {
-                    Button {
-                        store.showNowPlaying = false
-                    } label: {
+                    Button { store.showNowPlaying = false } label: {
                         Image(systemName: "chevron.down")
                             .font(.headline)
                             .foregroundColor(.cpText)
@@ -634,26 +1007,34 @@ struct NowPlayingSheet: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
-                    Text(showLyrics ? "Караоке" : "Сейчас играет")
+                    Text(mode == 1 ? "Караоке" : (mode == 2 ? "Очередь" : "Сейчас играет"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundColor(.cpMuted)
                     Spacer()
-                    Button {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            showLyrics.toggle()
+                    HStack(spacing: 8) {
+                        Button {
+                            withAnimation { mode = (mode == 1 ? 0 : 1) }
+                        } label: {
+                            Image(systemName: "quote.bubble.fill")
+                                .foregroundColor(mode == 1 ? .cpAccent : .cpText)
+                                .frame(width: 36, height: 36)
+                                .background(mode == 1 ? Color.cpAccent.opacity(0.2) : Color.cpGlass, in: Circle())
                         }
-                    } label: {
-                        Image(systemName: "quote.bubble.fill")
-                            .foregroundColor(showLyrics ? .cpAccent : .cpText)
-                            .frame(width: 38, height: 38)
-                            .background(showLyrics ? Color.cpAccent.opacity(0.2) : Color.cpGlass, in: Circle())
-                            .overlay(Circle().stroke(showLyrics ? Color.cpAccent.opacity(0.5) : Color.cpRim, lineWidth: 1))
+                        .buttonStyle(.plain)
+                        Button {
+                            withAnimation { mode = (mode == 2 ? 0 : 2) }
+                        } label: {
+                            Image(systemName: "list.bullet")
+                                .foregroundColor(mode == 2 ? .cpAccent : .cpText)
+                                .frame(width: 36, height: 36)
+                                .background(mode == 2 ? Color.cpAccent.opacity(0.2) : Color.cpGlass, in: Circle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
 
                 if let tr = store.currentTrack {
-                    if showLyrics {
+                    if mode == 1 {
                         ScrollViewReader { proxy in
                             ScrollView(showsIndicators: false) {
                                 VStack(alignment: .leading, spacing: 16) {
@@ -663,23 +1044,18 @@ struct NowPlayingSheet: View {
                                             Text(line.text)
                                                 .font(active ? .title2.bold() : .title3.weight(.medium))
                                                 .foregroundColor(active ? .white : .white.opacity(0.36))
-                                                .scaleEffect(active ? 1.02 : 1.0, anchor: .leading)
-                                                .animation(.easeOut(duration: 0.2), value: active)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                                 .id(line.id)
                                                 .onTapGesture { store.seek(to: line.time) }
                                         }
                                     } else if !store.plainLyrics.isEmpty {
-                                        Text(store.plainLyrics)
-                                            .font(.title3)
-                                            .foregroundColor(.cpText.opacity(0.9))
+                                        Text(store.plainLyrics).font(.title3).foregroundColor(.cpText.opacity(0.9))
                                     } else {
-                                        Text("Текст песни не найден")
-                                            .foregroundColor(.cpMuted)
+                                        Text("Текст песни не найден").foregroundColor(.cpMuted)
                                             .frame(maxWidth: .infinity, minHeight: 220)
                                     }
                                 }
-                                .padding(.vertical, 24)
+                                .padding(.vertical, 20)
                             }
                             .onChange(of: activeLineId) { newId in
                                 if let newId {
@@ -689,31 +1065,40 @@ struct NowPlayingSheet: View {
                                 }
                             }
                         }
-                        .frame(maxHeight: 360)
+                        .frame(maxHeight: 340)
+                    } else if mode == 2 {
+                        ScrollView {
+                            LazyVStack(spacing: 8) {
+                                ForEach(store.queue) { qtr in
+                                    TrackRow(track: qtr, list: store.queue)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 340)
                     } else {
-                        CoverImage(url: tr.art, size: 280, radius: 24)
+                        CoverImage(url: tr.art, size: 270, radius: 24)
                             .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
                             .shadow(color: .black.opacity(0.55), radius: 28, y: 14)
-                            .padding(.top, 12)
+                            .padding(.top, 8)
                     }
 
-                    VStack(spacing: 4) {
-                        Text(tr.title)
-                            .font(.title2.bold())
-                            .foregroundColor(.cpText)
-                            .lineLimit(1)
-                        Text(tr.artist)
-                            .font(.body)
-                            .foregroundColor(.cpMuted)
-                            .lineLimit(1)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(tr.title).font(.title2.bold()).foregroundColor(.cpText).lineLimit(1)
+                            Text(tr.artist).font(.body).foregroundColor(.cpMuted).lineLimit(1)
+                        }
+                        Spacer()
+                        Button { store.toggleLike(tr) } label: {
+                            Image(systemName: store.likedUris.contains(tr.uri) ? "heart.fill" : "heart")
+                                .font(.title2)
+                                .foregroundColor(store.likedUris.contains(tr.uri) ? .pink : .cpMuted)
+                        }
+                        .buttonStyle(.plain)
                     }
 
                     VStack(spacing: 6) {
                         Slider(
-                            value: Binding(
-                                get: { store.currentTime },
-                                set: { store.seek(to: $0) }
-                            ),
+                            value: Binding(get: { store.currentTime }, set: { store.seek(to: $0) }),
                             in: 0...max(store.duration, 1)
                         )
                         .tint(.cpAccent)
@@ -726,11 +1111,16 @@ struct NowPlayingSheet: View {
                         .foregroundColor(.cpMuted)
                     }
 
-                    HStack(spacing: 36) {
+                    HStack(spacing: 28) {
+                        Button { store.shuffleEnabled.toggle() } label: {
+                            Image(systemName: "shuffle")
+                                .font(.body)
+                                .foregroundColor(store.shuffleEnabled ? .cpAccent : .cpMuted)
+                        }
+                        .buttonStyle(.plain)
+
                         Button { store.playPrev() } label: {
-                            Image(systemName: "backward.fill")
-                                .font(.title2)
-                                .foregroundColor(.cpText)
+                            Image(systemName: "backward.fill").font(.title2).foregroundColor(.cpText)
                         }
                         .buttonStyle(.plain)
 
@@ -738,7 +1128,7 @@ struct NowPlayingSheet: View {
                             ZStack {
                                 Circle()
                                     .fill(Color.cpGlassHi)
-                                    .frame(width: 72, height: 72)
+                                    .frame(width: 70, height: 70)
                                     .overlay(Circle().stroke(Color.cpRim, lineWidth: 1.2))
                                 if store.isBuffering {
                                     ProgressView().tint(.cpAccent)
@@ -752,13 +1142,18 @@ struct NowPlayingSheet: View {
                         .buttonStyle(.plain)
 
                         Button { store.playNext() } label: {
-                            Image(systemName: "forward.fill")
-                                .font(.title2)
-                                .foregroundColor(.cpText)
+                            Image(systemName: "forward.fill").font(.title2).foregroundColor(.cpText)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button { store.repeatMode = store.repeatMode.next } label: {
+                            Image(systemName: store.repeatMode == .one ? "repeat.1" : "repeat")
+                                .font(.body)
+                                .foregroundColor(store.repeatMode == .off ? .cpMuted : .cpAccent)
                         }
                         .buttonStyle(.plain)
                     }
-                    .padding(.top, 6)
+                    .padding(.top, 4)
                 }
                 Spacer()
             }

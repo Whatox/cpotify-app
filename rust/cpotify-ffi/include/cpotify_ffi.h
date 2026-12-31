@@ -18,6 +18,8 @@ char *cpotify_search_json(const char *query);
 char *cpotify_get_playlist_json(const char *uri);
 char *cpotify_get_lyrics_json(const char *artist, const char *title, uint64_t duration_ms);
 char *cpotify_prepare_audio_json(const char *track_uri);
+char *cpotify_get_wave_json(const char *seed_uri);
+char *cpotify_set_like_json(const char *track_uri, int32_t liked);
 
 void cpotify_free_string(char *ptr);
 

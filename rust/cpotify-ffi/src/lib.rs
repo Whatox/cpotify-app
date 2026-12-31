@@ -914,6 +914,56 @@ pub extern "C" fn cpotify_prepare_audio_json(track_uri: *const c_char) -> *mut c
 }
 
 #[no_mangle]
+pub extern "C" fn cpotify_get_wave_json(seed_uri: *const c_char) -> *mut c_char {
+    let Some(st) = state() else {
+        return json_err("Not initialized");
+    };
+    let seed = c_str_to_string(seed_uri).unwrap_or_default();
+    if seed.trim().is_empty() {
+        return json_err("Нет трека для старта волны");
+    }
+    let res: Result<serde_json::Value, String> = st.rt.block_on(async {
+        let api = st.api_client().await?;
+        let sp = SpClient::new(api.clone());
+        let tracks = catalog::load_autoplay(&sp, &api, &seed, &seed)
+            .await
+            .map_err(|e| format!("Ошибка Моей волны: {e}"))?;
+        let dtos: Vec<TrackDto> = tracks.iter().map(track_to_dto).collect();
+        Ok(serde_json::json!({ "ok": true, "tracks": dtos }))
+    });
+    match res {
+        Ok(v) => to_c_string(v.to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cpotify_set_like_json(track_uri: *const c_char, liked: i32) -> *mut c_char {
+    let Some(st) = state() else {
+        return json_err("Not initialized");
+    };
+    let Some(uri) = c_str_to_string(track_uri) else {
+        return json_err("Пустой URI трека");
+    };
+    let res: Result<(), String> = st.rt.block_on(async {
+        let api = st.api_client().await?;
+        if liked != 0 {
+            actions::like_tracks(&api, &[uri])
+                .await
+                .map_err(|e| format!("Не удалось поставить лайк: {e}"))
+        } else {
+            actions::unlike_tracks(&api, &[uri])
+                .await
+                .map_err(|e| format!("Не удалось убрать лайк: {e}"))
+        }
+    });
+    match res {
+        Ok(()) => to_c_string(serde_json::json!({ "ok": true }).to_string()),
+        Err(e) => json_err(e),
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn cpotify_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
