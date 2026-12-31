@@ -155,7 +155,7 @@ jobs:
     name: Build iOS 17 Rootless Tweak (.deb)
     needs: detect-changes
     if: needs.detect-changes.outputs.tweak == 'true'
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
