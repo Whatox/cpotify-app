@@ -192,11 +192,34 @@ enum CpotifyFFI {
     }
 
     static func initEngine() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let dir = base.appendingPathComponent("Cpotify", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        dir.path.withCString { _ = cpotify_init($0) }
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let appSup = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            candidates.append(appSup.appendingPathComponent("Cpotify", isDirectory: true))
+        }
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            candidates.append(caches.appendingPathComponent("Cpotify", isDirectory: true))
+        }
+        #if os(iOS)
+        candidates.append(URL(fileURLWithPath: "/var/jb/var/mobile/Library/Caches/Cpotify", isDirectory: true))
+        candidates.append(URL(fileURLWithPath: "/tmp/Cpotify", isDirectory: true))
+        #endif
+        candidates.append(fm.temporaryDirectory.appendingPathComponent("Cpotify", isDirectory: true))
+
+        var chosen = fm.temporaryDirectory.appendingPathComponent("Cpotify", isDirectory: true)
+        for dir in candidates {
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let probe = dir.appendingPathComponent(".write_test")
+                try Data("ok".utf8).write(to: probe)
+                try? fm.removeItem(at: probe)
+                chosen = dir
+                break
+            } catch {
+                continue
+            }
+        }
+        chosen.path.withCString { _ = cpotify_init($0) }
     }
 
     static func hasSession() -> Bool { cpotify_has_session() == 1 }
