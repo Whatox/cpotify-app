@@ -1,3 +1,4 @@
+// Cpotify LockScreen & Lyrics Tweak v1.0.3
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
