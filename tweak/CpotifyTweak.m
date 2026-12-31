@@ -1,4 +1,4 @@
-// Cpotify LockScreen & Lyrics Tweak v1.0.3
+// Cpotify LockScreen & Lyrics Tweak v1.0.4
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
@@ -14,13 +14,16 @@ static NSString * const kPrefsPathFallback = @"/var/mobile/Library/Preferences/c
 
 static NSString *cpotifyProxiedURL(NSString *raw) {
     if (!raw || raw.length == 0) return @"";
-    if ([raw hasPrefix:@"https://i.scdn.co/"]) {
-        return [@"https://cpotify.legitplayer.club/img/" stringByAppendingString:[raw substringFromIndex:18]];
+    // Upgrade Spotify 300px/64px thumbnails to crisp 640x640 HD artwork
+    NSString *hd = [raw stringByReplacingOccurrencesOfString:@"ab67616d00001e02" withString:@"ab67616d0000b273"];
+    hd = [hd stringByReplacingOccurrencesOfString:@"ab67616d00004851" withString:@"ab67616d0000b273"];
+    if ([hd hasPrefix:@"https://i.scdn.co/"]) {
+        return [@"https://cpotify.legitplayer.club/img/" stringByAppendingString:[hd substringFromIndex:18]];
     }
-    if ([raw hasPrefix:@"https://mosaic.scdn.co/"]) {
-        return [@"https://cpotify.legitplayer.club/mosaic/" stringByAppendingString:[raw substringFromIndex:23]];
+    if ([hd hasPrefix:@"https://mosaic.scdn.co/"]) {
+        return [@"https://cpotify.legitplayer.club/mosaic/" stringByAppendingString:[hd substringFromIndex:23]];
     }
-    return raw;
+    return hd;
 }
 
 @class CpotifyIslandLyricsView;
@@ -55,19 +58,13 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 - (void)setCoverSheetVisible:(BOOL)visible;
 @end
 
-// iOS 26 Apple Music Lock Screen style backdrop:
-// - Full-screen ambient blurred artwork wash (seamless top/bottom color glow)
-// - Crisp hero square artwork / muted MP4 Canvas with soft top & bottom feathered fade
-// - Hardware parallax + subtle 3D accelerometer tilt
+// Seamless full-bleed HD Lock Screen artwork / muted MP4 Canvas with 3D accelerometer tilt (no split seams)
 @interface CpotifyBackdropView : UIView
-@property (nonatomic, strong) UIImageView *ambientBgView;
-@property (nonatomic, strong) UIVisualEffectView *ambientBlurView;
 @property (nonatomic, strong) UIView *heroContainer;
 @property (nonatomic, strong) UIImageView *artworkView;
 @property (nonatomic, strong) AVQueuePlayer *videoPlayer;
 @property (nonatomic, strong) AVPlayerLooper *videoLooper;
 @property (nonatomic, strong) AVPlayerLayer *videoLayer;
-@property (nonatomic, strong) CAGradientLayer *heroFadeMask;
 @property (nonatomic, strong) CAGradientLayer *vignetteLayer;
 @property (nonatomic, copy) NSString *loadedArtworkURL;
 @property (nonatomic, copy) NSString *loadedCanvasURL;
@@ -103,19 +100,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         self.alpha = 0.0;
         self.backgroundColor = [UIColor blackColor];
 
-        // 1. Full-screen ambient color wash (blurred album cover extending top to bottom)
-        _ambientBgView = [[UIImageView alloc] initWithFrame:self.bounds];
-        _ambientBgView.contentMode = UIViewContentModeScaleAspectFill;
-        _ambientBgView.clipsToBounds = YES;
-        [self addSubview:_ambientBgView];
-
-        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
-        _ambientBlurView = [[UIVisualEffectView alloc] initWithEffect:blur];
-        _ambientBlurView.frame = self.bounds;
-        _ambientBlurView.alpha = 0.92;
-        [self addSubview:_ambientBlurView];
-
-        // 2. Crisp hero artwork / Canvas container (feathered softly into ambient top & bottom)
+        // Single seamless full-bleed HD artwork / MP4 Canvas container (zero horizontal seam)
         _heroContainer = [[UIView alloc] initWithFrame:self.bounds];
         _heroContainer.clipsToBounds = YES;
         [self addSubview:_heroContainer];
@@ -130,24 +115,12 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         _videoLayer.hidden = YES;
         [_heroContainer.layer addSublayer:_videoLayer];
 
-        // Feathered vertical alpha mask so hero art fades smoothly into the blurred top clock & bottom player
-        _heroFadeMask = [CAGradientLayer layer];
-        _heroFadeMask.colors = @[
-            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.85].CGColor,
-            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
-        ];
-        _heroFadeMask.locations = @[@0.0, @0.16, @0.55, @0.78, @1.0];
-        _heroContainer.layer.mask = _heroFadeMask;
-
-        // 3. Soft dark vignette for clock & media controls readability
+        // Smooth top/bottom dark vignette for clock & media player readability
         _vignetteLayer = [CAGradientLayer layer];
-        _vignetteLayer.locations = @[@0.0, @0.30, @0.70, @1.0];
+        _vignetteLayer.locations = @[@0.0, @0.26, @0.62, @1.0];
         [self.layer addSublayer:_vignetteLayer];
 
-        // Built-in UIKit subtle parallax as baseline
+        // Built-in UIKit parallax
         UIInterpolatingMotionEffect *mx = [[UIInterpolatingMotionEffect alloc] initWithKeyPath:@"center.x" type:UIInterpolatingMotionEffectTypeTiltAlongHorizontalAxis];
         mx.minimumRelativeValue = @(-18);
         mx.maximumRelativeValue = @(18);
@@ -164,32 +137,26 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGRect b = self.bounds;
-    _ambientBgView.frame = CGRectInset(b, -30, -30);
-    _ambientBlurView.frame = b;
-
-    // Position hero artwork in the upper-middle 78% of screen with extra bleed for 3D tilt
-    CGFloat bleedX = 28.0;
-    CGFloat bleedY = 24.0;
-    CGFloat heroH = b.size.height * 0.78;
-    _heroContainer.bounds = CGRectMake(0, 0, b.size.width + bleedX * 2.0, heroH + bleedY * 2.0);
-    _heroContainer.center = CGPointMake(b.size.width * 0.5, heroH * 0.5 + 10.0);
+    // Oversized full-screen bleed so 3D tilt never reveals black borders or seams
+    CGFloat bleed = 42.0;
+    _heroContainer.bounds = CGRectMake(0, 0, b.size.width + bleed * 2.0, b.size.height + bleed * 2.0);
+    _heroContainer.center = CGPointMake(b.size.width * 0.5, b.size.height * 0.5);
 
     _artworkView.frame = _heroContainer.bounds;
     _videoLayer.frame = _heroContainer.bounds;
-    _heroFadeMask.frame = _heroContainer.bounds;
     _vignetteLayer.frame = b;
 }
 
 - (void)applyTiltRoll:(double)roll pitch:(double)pitch {
     if (self.alpha < 0.05) return;
-    double r = fmax(-0.35, fmin(0.35, roll));
-    double p = fmax(-0.35, fmin(0.35, pitch));
+    double r = fmax(-0.32, fmin(0.32, roll));
+    double p = fmax(-0.32, fmin(0.32, pitch));
     CATransform3D t = CATransform3DIdentity;
-    t.m34 = -1.0 / 900.0;
-    t = CATransform3DTranslate(t, (CGFloat)(r * 42.0), (CGFloat)(p * 28.0), 0.0);
-    t = CATransform3DRotate(t, (CGFloat)(r * 0.22), 0.0, 1.0, 0.0);
-    t = CATransform3DRotate(t, (CGFloat)(-p * 0.18), 1.0, 0.0, 0.0);
-    t = CATransform3DScale(t, 1.04, 1.04, 1.0);
+    t.m34 = -1.0 / 950.0;
+    t = CATransform3DTranslate(t, (CGFloat)(r * 34.0), (CGFloat)(p * 24.0), 0.0);
+    t = CATransform3DRotate(t, (CGFloat)(r * 0.16), 0.0, 1.0, 0.0);
+    t = CATransform3DRotate(t, (CGFloat)(-p * 0.14), 1.0, 0.0, 0.0);
+    t = CATransform3DScale(t, 1.03, 1.03, 1.0);
     _heroContainer.layer.transform = t;
 }
 
@@ -234,7 +201,6 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
                     if (!strongSelf || ![strongSelf.loadedArtworkURL isEqualToString:expected]) return;
                     [UIView transitionWithView:strongSelf.artworkView duration:0.45 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
                         strongSelf.artworkView.image = img;
-                        strongSelf.ambientBgView.image = img;
                     } completion:nil];
                 });
             }] resume];
@@ -600,8 +566,8 @@ static void cpotify_cs_viewDidLoad(UIViewController *self, SEL _cmd) {
     if (![self.view viewWithTag:kTagLockLyrics]) {
         CGRect b = self.view.bounds;
         CGFloat pillW = MIN(b.size.width - 36.0, 360.0);
-        CGFloat pillH = 48.0;
-        CGFloat y = MAX(140.0, b.size.height - 375.0);
+        CGFloat pillH = 44.0;
+        CGFloat y = MAX(140.0, b.size.height - 342.0);
         CpotifyLockLyricsView *lv = [[CpotifyLockLyricsView alloc] initWithFrame:CGRectMake((b.size.width - pillW) * 0.5, y, pillW, pillH)];
         lv.tag = kTagLockLyrics;
         lv.layer.zPosition = 9999;
@@ -630,9 +596,8 @@ static void cpotify_cs_viewDidLayout(UIViewController *self, SEL _cmd) {
     UIView *lv = [self.view viewWithTag:kTagLockLyrics];
     if (lv) {
         CGFloat pillW = MIN(b.size.width - 36.0, 360.0);
-        CGFloat pillH = 48.0;
-        // Positioned right above the Lock Screen media player (green line on user's screenshot)
-        CGFloat y = MAX(140.0, b.size.height - 375.0);
+        CGFloat pillH = 44.0;
+        CGFloat y = MAX(140.0, b.size.height - 342.0);
         lv.frame = CGRectMake((b.size.width - pillW) * 0.5, y, pillW, pillH);
         [self.view bringSubviewToFront:lv];
     }
@@ -656,7 +621,7 @@ static void hookMethod(Class cls, SEL sel, IMP replacement, IMP *origOut) {
 __attribute__((constructor))
 static void CpotifyTweakInit(void) {
     @autoreleasepool {
-        [@"loaded-1.0.3\n" writeToFile:@"/tmp/cpotify_tweak_loaded.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"loaded-1.0.4\n" writeToFile:@"/tmp/cpotify_tweak_loaded.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,
