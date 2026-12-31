@@ -302,6 +302,27 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var showNowPlaying = false
     @Published var showRecap = false
     @Published var showDevices = false
+    @Published var showSettings = false
+
+    // iOS Self-Hosted Update state
+    let appVersion = "1.0.4"
+    @Published var iosUpdateAvailable = false
+    @Published var iosLatestVersion = ""
+    @Published var iosUpdateURL = ""
+    @Published var iosUpdateNotes: [String] = []
+    @Published var iosUpdateChecking = false
+
+    // Canvas & LockScreen / Dynamic Island tweak state
+    @Published var currentCanvasURL: String? = nil
+    @Published var enableCanvasWallpaper: Bool = UserDefaults.standard.object(forKey: "cp_canvas_wall") as? Bool ?? true
+    @Published var enableVideoCanvas: Bool = UserDefaults.standard.object(forKey: "cp_canvas_video") as? Bool ?? true
+    @Published var enableLockScreenLyrics: Bool = UserDefaults.standard.object(forKey: "cp_ls_lyrics") as? Bool ?? true
+    @Published var enableIslandLyrics: Bool = UserDefaults.standard.object(forKey: "cp_di_lyrics") as? Bool ?? true
+    @Published var wallpaperDim: Double = UserDefaults.standard.object(forKey: "cp_wall_dim") as? Double ?? 0.35
+
+    private var lastPublishedLyricLine: String = ""
+    private var lastPublishedTrackId: String = ""
+    private var lastPublishedPlaying: Bool = false
 
     // Jam & Connect state
     @Published var jamConnected = false
@@ -360,6 +381,8 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         loadPlayHistory()
         activateAudioSession()
         configureRemoteCommands()
+        saveTweakPreferences()
+        checkIOSUpdates()
         #if os(iOS)
         UIApplication.shared.beginReceivingRemoteControlEvents()
         NotificationCenter.default.addObserver(
@@ -726,6 +749,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player?.pause()
         isPlaying = false
         updateNowPlayingInfo()
+        publishTweakNowPlaying(force: true)
         if jamRoom != nil && jamIsHost && !applyingJamSync {
             sendJamSetPlaying(false, posMs: UInt64(currentTime * 1000))
         }
@@ -740,6 +764,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         player.play()
         isPlaying = true
         updateNowPlayingInfo()
+        publishTweakNowPlaying(force: true)
         if jamRoom != nil && jamIsHost && !applyingJamSync {
             sendJamSetPlaying(true, posMs: UInt64(currentTime * 1000))
         }
@@ -765,9 +790,11 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isBuffering = false
         currentTrack = nil
         currentArtwork = nil
+        currentCanvasURL = nil
         currentTime = 0
         duration = 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        publishTweakNowPlaying(force: true)
     }
 
     private func startCurrentTrack(initialSeek: Double = 0, autoPlay: Bool = true) {
@@ -1156,6 +1183,8 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     private func loadLyrics(for track: TrackItem) {
         let trackUri = track.uri
+        currentCanvasURL = nil
+        loadCanvas(for: track)
         Task.detached {
             let res = CpotifyFFI.fetchLyrics(artist: track.artist, title: track.title, durationMs: track.duration_ms)
             let parsed = Self.parseLRC(res?.synced ?? "")
@@ -1164,8 +1193,150 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 guard self.currentTrack?.uri == trackUri else { return }
                 self.syncedLyrics = parsed
                 self.plainLyrics = plain
+                self.publishTweakNowPlaying(force: true)
             }
         }
+    }
+
+    // MARK: - Self-Hosted iOS Updates, Canvas & LockScreen Tweak IPC
+
+    func checkIOSUpdates() {
+        #if os(iOS)
+        iosUpdateChecking = true
+        let ver = appVersion
+        guard let url = URL(string: "https://cpotify.legitplayer.club/api/v1/updates/ios?current=\(ver)") else {
+            iosUpdateChecking = false
+            return
+        }
+        Task.detached {
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                await MainActor.run { self.iosUpdateChecking = false }
+                return
+            }
+            let avail = obj["update_available"] as? Bool ?? false
+            let latest = obj["latest"] as? [String: Any] ?? [:]
+            let latestVer = latest["version"] as? String ?? ""
+            let dlUrl = latest["download_url"] as? String ?? ""
+            let notes = latest["notes_ru"] as? [String] ?? []
+            await MainActor.run {
+                self.iosUpdateChecking = false
+                self.iosUpdateAvailable = avail
+                self.iosLatestVersion = latestVer
+                self.iosUpdateURL = dlUrl
+                self.iosUpdateNotes = notes
+            }
+        }
+        #endif
+    }
+
+    func loadCanvas(for track: TrackItem) {
+        let trackUri = track.uri
+        var comps = URLComponents(string: "https://cpotify.legitplayer.club/api/v1/canvas")
+        comps?.queryItems = [
+            URLQueryItem(name: "track_id", value: track.id),
+            URLQueryItem(name: "title", value: track.title),
+            URLQueryItem(name: "artist", value: track.artist),
+        ]
+        guard let url = comps?.url else { return }
+        Task.detached {
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let canvasUrl = obj["canvas_url"] as? String
+            await MainActor.run {
+                guard self.currentTrack?.uri == trackUri else { return }
+                self.currentCanvasURL = (canvasUrl?.isEmpty == false) ? canvasUrl : nil
+                self.publishTweakNowPlaying(force: true)
+            }
+        }
+    }
+
+    func saveTweakPreferences() {
+        UserDefaults.standard.set(enableCanvasWallpaper, forKey: "cp_canvas_wall")
+        UserDefaults.standard.set(enableVideoCanvas, forKey: "cp_canvas_video")
+        UserDefaults.standard.set(enableLockScreenLyrics, forKey: "cp_ls_lyrics")
+        UserDefaults.standard.set(enableIslandLyrics, forKey: "cp_di_lyrics")
+        UserDefaults.standard.set(wallpaperDim, forKey: "cp_wall_dim")
+        #if os(iOS)
+        let dict: [String: Any] = [
+            "enableCanvasWallpaper": enableCanvasWallpaper,
+            "enableVideoCanvas": enableVideoCanvas,
+            "enableLockScreenLyrics": enableLockScreenLyrics,
+            "enableIslandLyrics": enableIslandLyrics,
+            "wallpaperDim": wallpaperDim
+        ]
+        let paths = [
+            "/var/jb/var/mobile/Library/Preferences/club.legitplayer.cpotifytweak.plist",
+            "/var/mobile/Library/Preferences/club.legitplayer.cpotifytweak.plist"
+        ]
+        if let plistData = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) {
+            for p in paths {
+                try? plistData.write(to: URL(fileURLWithPath: p), options: .atomic)
+            }
+        }
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("club.legitplayer.cpotify.prefsChanged" as CFString),
+            nil, nil, true
+        )
+        #endif
+    }
+
+    private func currentSyncedLyricPair() -> (String, String) {
+        guard !syncedLyrics.isEmpty else { return ("", "") }
+        var activeIdx: Int? = nil
+        for i in syncedLyrics.indices {
+            let nextTime = i + 1 < syncedLyrics.count ? syncedLyrics[i + 1].time : Double.infinity
+            if currentTime >= syncedLyrics[i].time && currentTime < nextTime {
+                activeIdx = i
+                break
+            }
+        }
+        guard let idx = activeIdx else { return ("", "") }
+        let cur = syncedLyrics[idx].text
+        let nxt = idx + 1 < syncedLyrics.count ? syncedLyrics[idx + 1].text : ""
+        return (cur, nxt)
+    }
+
+    private func publishTweakNowPlaying(force: Bool = false) {
+        #if os(iOS)
+        let (line, nextLine) = currentSyncedLyricPair()
+        let tid = currentTrack?.id ?? ""
+        if !force && line == lastPublishedLyricLine && tid == lastPublishedTrackId && isPlaying == lastPublishedPlaying {
+            return
+        }
+        lastPublishedLyricLine = line
+        lastPublishedTrackId = tid
+        lastPublishedPlaying = isPlaying
+
+        let payload: [String: Any] = [
+            "is_playing": isPlaying,
+            "track_id": tid,
+            "title": currentTrack?.title ?? "",
+            "artist": currentTrack?.artist ?? "",
+            "artwork_url": currentTrack?.art ?? "",
+            "canvas_url": currentCanvasURL ?? "",
+            "lyric_line": line,
+            "next_lyric_line": nextLine,
+            "has_synced_lyrics": !syncedLyrics.isEmpty,
+            "position_ms": Int(currentTime * 1000),
+            "duration_ms": Int(duration * 1000),
+            "updated_at": Date().timeIntervalSince1970
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        let paths = [
+            "/var/jb/var/mobile/Library/Caches/cpotify_nowplaying.json",
+            "/tmp/cpotify_nowplaying.json"
+        ]
+        for p in paths {
+            try? data.write(to: URL(fileURLWithPath: p), options: .atomic)
+        }
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("club.legitplayer.cpotify.nowplaying" as CFString),
+            nil, nil, true
+        )
+        #endif
     }
 
     private nonisolated static func parseLRC(_ raw: String) -> [LyricLine] {
@@ -1190,6 +1361,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 guard let self, let p = self.player else { return }
                 self.currentTime = p.currentTime
                 if p.duration > 0 { self.duration = p.duration }
+                self.publishTweakNowPlaying(force: false)
             }
         }
     }

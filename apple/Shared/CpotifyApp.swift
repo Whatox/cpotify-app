@@ -134,6 +134,9 @@ struct RootView: View {
         .sheet(isPresented: $store.showDevices) {
             DevicesSheet().environmentObject(store)
         }
+        .sheet(isPresented: $store.showSettings) {
+            SettingsSheet().environmentObject(store)
+        }
     }
 }
 
@@ -282,6 +285,20 @@ struct HomeTabView: View {
                             .frame(width: 36, height: 36)
                             .background(Color.cpGlass, in: Circle())
                             .overlay(Circle().stroke(Color.cpRim, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    Button { store.showSettings = true } label: {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "gearshape.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.cpText.opacity(0.8))
+                                .frame(width: 36, height: 36)
+                                .background(Color.cpGlass, in: Circle())
+                                .overlay(Circle().stroke(Color.cpRim, lineWidth: 1))
+                            if store.iosUpdateAvailable {
+                                Circle().fill(Color.cpAccent).frame(width: 9, height: 9).offset(x: -1, y: 1)
+                            }
+                        }
                     }
                     .buttonStyle(.plain)
                     Button { store.loadHome() } label: {
@@ -613,6 +630,195 @@ struct JamTabView: View {
         }
         .background(Color.clear)
         .onAppear { store.connectJamIfNeeded() }
+    }
+}
+
+struct SettingsSheet: View {
+    @EnvironmentObject var store: CpotifyStore
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.openURL) var openURL
+
+    var body: some View {
+        ZStack {
+            AmbientBackdrop(artURL: store.currentTrack?.art)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack {
+                        Image(systemName: "gearshape.fill")
+                            .font(.title3)
+                            .foregroundColor(.cpAccent)
+                        Text("Настройки Cpotify")
+                            .font(.headline.bold())
+                            .foregroundColor(.cpText)
+                        Spacer()
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark")
+                                .foregroundColor(.cpText)
+                                .frame(width: 34, height: 34)
+                                .background(Color.cpGlass, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // Self-hosted iOS Update Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Обновления iOS")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.cpText)
+                            Spacer()
+                            Text("v\(store.appVersion)")
+                                .font(.caption)
+                                .foregroundColor(.cpMuted)
+                        }
+                        if store.iosUpdateAvailable, !store.iosUpdateURL.isEmpty {
+                            Text("Доступна версия \(store.iosLatestVersion)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.cpAccent)
+                            ForEach(store.iosUpdateNotes, id: \.self) { note in
+                                Text("· \(note)")
+                                    .font(.caption)
+                                    .foregroundColor(.cpMuted)
+                            }
+                            HStack(spacing: 10) {
+                                #if os(iOS)
+                                Button {
+                                    let enc = store.iosUpdateURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? store.iosUpdateURL
+                                    if let u = URL(string: "apple-magnifier://install?url=\(enc)") {
+                                        openURL(u)
+                                    }
+                                } label: {
+                                    Text("TrollStore")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.cpAccent, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                #endif
+                                Button {
+                                    if let u = URL(string: store.iosUpdateURL) { openURL(u) }
+                                } label: {
+                                    Text("Скачать .ipa")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.cpText)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.cpGlassHi, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            HStack {
+                                Text(store.iosUpdateChecking ? "Проверка..." : "Установлена актуальная версия")
+                                    .font(.caption)
+                                    .foregroundColor(.cpMuted)
+                                Spacer()
+                                Button { store.checkIOSUpdates() } label: {
+                                    Text("Проверить")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.cpAccent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                    #if os(iOS)
+                    // Lock Screen & Dynamic Island Tweak Settings
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Экран блокировки и Dynamic Island")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.cpText)
+                        Text("Управляет твиком Cpotify LockScreen & Lyrics из репозитория (изменения применяются без респринга).")
+                            .font(.caption)
+                            .foregroundColor(.cpMuted)
+
+                        Toggle("Обои из песни на локскрине (Canvas)", isOn: $store.enableCanvasWallpaper)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableCanvasWallpaper) { _, _ in store.saveTweakPreferences() }
+
+                        Toggle("Видео-обои MP4 (без звука)", isOn: $store.enableVideoCanvas)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableVideoCanvas) { _, _ in store.saveTweakPreferences() }
+
+                        Toggle("Текст песни над мини-плеером", isOn: $store.enableLockScreenLyrics)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableLockScreenLyrics) { _, _ in store.saveTweakPreferences() }
+
+                        Toggle("Текст песни в Dynamic Island", isOn: $store.enableIslandLyrics)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableIslandLyrics) { _, _ in store.saveTweakPreferences() }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Затемнение обоев")
+                                    .font(.caption)
+                                    .foregroundColor(.cpMuted)
+                                Spacer()
+                                Text("\(Int(store.wallpaperDim * 100))%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.cpMuted)
+                            }
+                            Slider(value: $store.wallpaperDim, in: 0.1...0.75)
+                                .tint(.cpAccent)
+                                .onChange(of: store.wallpaperDim) { _, _ in store.saveTweakPreferences() }
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                    // Jailbreak APT Repo Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Репозиторий Sileo / Zebra")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.cpText)
+                        Text("https://cpotify.legitplayer.club/repo")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.cpMuted)
+                        HStack(spacing: 10) {
+                            Button {
+                                if let u = URL(string: "sileo://source/https://cpotify.legitplayer.club/repo") { openURL(u) }
+                            } label: {
+                                Text("Добавить в Sileo")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.cpAccent, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                if let u = URL(string: "zbra://sources/add/https://cpotify.legitplayer.club/repo") { openURL(u) }
+                            } label: {
+                                Text("Zebra")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.cpText)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.cpGlassHi, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+                    #endif
+                }
+                .padding(20)
+            }
+        }
+        .onAppear { store.checkIOSUpdates() }
     }
 }
 
@@ -1296,6 +1502,195 @@ struct DevicesSheet: View {
             .padding(20)
         }
         .onAppear { store.connectJamIfNeeded() }
+    }
+}
+
+struct SettingsSheet: View {
+    @EnvironmentObject var store: CpotifyStore
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.openURL) var openURL
+
+    var body: some View {
+        ZStack {
+            AmbientBackdrop(artURL: store.currentTrack?.art)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack {
+                        Image(systemName: "gearshape.fill")
+                            .font(.title3)
+                            .foregroundColor(.cpAccent)
+                        Text("Настройки Cpotify")
+                            .font(.headline.bold())
+                            .foregroundColor(.cpText)
+                        Spacer()
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark")
+                                .foregroundColor(.cpText)
+                                .frame(width: 34, height: 34)
+                                .background(Color.cpGlass, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // Self-hosted iOS Update Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Обновления iOS")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.cpText)
+                            Spacer()
+                            Text("v\(store.appVersion)")
+                                .font(.caption)
+                                .foregroundColor(.cpMuted)
+                        }
+                        if store.iosUpdateAvailable, !store.iosUpdateURL.isEmpty {
+                            Text("Доступна версия \(store.iosLatestVersion)")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(.cpAccent)
+                            ForEach(store.iosUpdateNotes, id: \.self) { note in
+                                Text("· \(note)")
+                                    .font(.caption)
+                                    .foregroundColor(.cpMuted)
+                            }
+                            HStack(spacing: 10) {
+                                #if os(iOS)
+                                Button {
+                                    let enc = store.iosUpdateURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? store.iosUpdateURL
+                                    if let u = URL(string: "apple-magnifier://install?url=\(enc)") {
+                                        openURL(u)
+                                    }
+                                } label: {
+                                    Text("TrollStore")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.cpAccent, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                #endif
+                                Button {
+                                    if let u = URL(string: store.iosUpdateURL) { openURL(u) }
+                                } label: {
+                                    Text("Скачать .ipa")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.cpText)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(Color.cpGlassHi, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        } else {
+                            HStack {
+                                Text(store.iosUpdateChecking ? "Проверка..." : "Установлена актуальная версия")
+                                    .font(.caption)
+                                    .foregroundColor(.cpMuted)
+                                Spacer()
+                                Button { store.checkIOSUpdates() } label: {
+                                    Text("Проверить")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundColor(.cpAccent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                    #if os(iOS)
+                    // Lock Screen & Dynamic Island Tweak Settings
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Экран блокировки и Dynamic Island")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.cpText)
+                        Text("Управляет твиком Cpotify LockScreen & Lyrics из репозитория (изменения применяются без респринга).")
+                            .font(.caption)
+                            .foregroundColor(.cpMuted)
+
+                        Toggle("Обои из песни на локскрине (Canvas)", isOn: $store.enableCanvasWallpaper)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableCanvasWallpaper) { _, _ in store.saveTweakPreferences() }
+
+                        Toggle("Видео-обои MP4 (без звука)", isOn: $store.enableVideoCanvas)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableVideoCanvas) { _, _ in store.saveTweakPreferences() }
+
+                        Toggle("Текст песни над мини-плеером", isOn: $store.enableLockScreenLyrics)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableLockScreenLyrics) { _, _ in store.saveTweakPreferences() }
+
+                        Toggle("Текст песни в Dynamic Island", isOn: $store.enableIslandLyrics)
+                            .tint(.cpAccent)
+                            .foregroundColor(.cpText)
+                            .onChange(of: store.enableIslandLyrics) { _, _ in store.saveTweakPreferences() }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Затемнение обоев")
+                                    .font(.caption)
+                                    .foregroundColor(.cpMuted)
+                                Spacer()
+                                Text("\(Int(store.wallpaperDim * 100))%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(.cpMuted)
+                            }
+                            Slider(value: $store.wallpaperDim, in: 0.1...0.75)
+                                .tint(.cpAccent)
+                                .onChange(of: store.wallpaperDim) { _, _ in store.saveTweakPreferences() }
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                    // Jailbreak APT Repo Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Репозиторий Sileo / Zebra")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.cpText)
+                        Text("https://cpotify.legitplayer.club/repo")
+                            .font(.caption.monospaced())
+                            .foregroundColor(.cpMuted)
+                        HStack(spacing: 10) {
+                            Button {
+                                if let u = URL(string: "sileo://source/https://cpotify.legitplayer.club/repo") { openURL(u) }
+                            } label: {
+                                Text("Добавить в Sileo")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.cpAccent, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                if let u = URL(string: "zbra://sources/add/https://cpotify.legitplayer.club/repo") { openURL(u) }
+                            } label: {
+                                Text("Zebra")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.cpText)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 8)
+                                    .background(Color.cpGlassHi, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+                    #endif
+                }
+                .padding(20)
+            }
+        }
+        .onAppear { store.checkIOSUpdates() }
     }
 }
 
