@@ -162,6 +162,16 @@ struct JamRoomDTO: Codable, Equatable {
     let members: [JamMemberDTO]
 }
 
+struct ConnectDeviceDTO: Codable, Identifiable, Equatable {
+    var id: String { device_id }
+    let device_id: String
+    let name: String
+    let device_type: String
+    let is_playing: Bool
+    let track: JamTrackDTO?
+    let position_ms: UInt64
+}
+
 struct PlayHistoryRecord: Codable, Identifiable {
     var id: String { uri }
     let uri: String
@@ -291,13 +301,42 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var plainLyrics: String = ""
     @Published var showNowPlaying = false
     @Published var showRecap = false
+    @Published var showDevices = false
 
-    // Jam state
+    // Jam & Connect state
     @Published var jamConnected = false
     @Published var jamRoom: JamRoomDTO?
     @Published var jamError: String?
     @Published var jamJoinCode = ""
     @Published var jamToast: String?
+    @Published var connectDevices: [ConnectDeviceDTO] = []
+
+    let localDeviceId: String = {
+        if let saved = UserDefaults.standard.string(forKey: "cpotify_device_id"), !saved.isEmpty {
+            return saved
+        }
+        let fresh = UUID().uuidString
+        UserDefaults.standard.set(fresh, forKey: "cpotify_device_id")
+        return fresh
+    }()
+
+    var localDeviceName: String {
+        #if os(iOS)
+        return UIDevice.current.name
+        #elseif os(macOS)
+        return Host.current().localizedName ?? "MacBook"
+        #else
+        return "Cpotify"
+        #endif
+    }
+
+    var localDeviceType: String {
+        #if os(iOS)
+        return "mobile"
+        #else
+        return "desktop"
+        #endif
+    }
 
     // Local listening stats for Year Recap
     @Published var playHistory: [PlayHistoryRecord] = []
@@ -332,6 +371,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 guard let self else { return }
                 self.isInForeground = false
                 self.updateNowPlayingInfo()
+        self.broadcastConnectState()
             }
         }
         NotificationCenter.default.addObserver(
@@ -343,6 +383,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 guard let self else { return }
                 self.isInForeground = false
                 self.updateNowPlayingInfo()
+        self.broadcastConnectState()
             }
         }
         NotificationCenter.default.addObserver(
@@ -369,6 +410,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 if type == .began {
                     self.isPlaying = false
                     self.updateNowPlayingInfo()
+        self.broadcastConnectState()
                 } else if type == .ended {
                     let optVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                     if AVAudioSession.InterruptionOptions(rawValue: optVal).contains(.shouldResume) {
@@ -800,6 +842,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     self.isPlaying = autoPlay
                     self.startProgressTimer()
                     self.updateNowPlayingInfo()
+        self.broadcastConnectState()
                 } catch {
                     self.playbackError = "Ошибка аудиоплеера: \(error.localizedDescription)"
                 }
@@ -819,7 +862,10 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             "sc_user_id": localUserId,
             "username": user?.name ?? "iPhone",
             "avatar_url": user?.avatar ?? "",
-            "app_version": "1.0.0-ios"
+            "device_id": localDeviceId,
+            "device_name": localDeviceName,
+            "device_type": localDeviceType,
+            "app_version": localDeviceType == "mobile" ? "1.0.0-ios" : "1.0.0-mac"
         ])
         wsPingTimer?.invalidate()
         wsPingTimer = Timer.scheduledTimer(withTimeInterval: 12.0, repeats: true) { [weak self] _ in
@@ -871,6 +917,53 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func endJamRoom() {
         sendWS(["type": "jam_end"])
         jamRoom = nil
+    }
+
+    func broadcastConnectState() {
+        var payload: [String: Any] = [
+            "type": "connect_state",
+            "is_playing": isPlaying,
+            "position_ms": UInt64(currentTime * 1000)
+        ]
+        if let tr = currentTrack {
+            payload["track"] = jamTrackDict(tr)
+        }
+        sendWS(payload)
+    }
+
+    func transferPlayback(to device: ConnectDeviceDTO) {
+        if device.device_id == localDeviceId {
+            // Pull playback from whichever other device is currently playing
+            if let active = connectDevices.first(where: { $0.device_id != localDeviceId && $0.track != nil }),
+               let jtr = active.track {
+                let item = jtr.toTrackItem()
+                if !item.uri.isEmpty {
+                    queue = [item]
+                    queueIndex = 0
+                    startCurrentTrack(initialSeek: Double(active.position_ms) / 1000.0, autoPlay: true)
+                    sendRemote("pause", to: active)
+                }
+            }
+            return
+        }
+        guard let tr = currentTrack else { return }
+        sendWS([
+            "type": "connect_transfer",
+            "target_device_id": device.device_id,
+            "track": jamTrackDict(tr),
+            "position_ms": UInt64(currentTime * 1000),
+            "is_playing": true
+        ])
+        pause()
+    }
+
+    func sendRemote(_ action: String, to device: ConnectDeviceDTO, posMs: UInt64 = 0) {
+        sendWS([
+            "type": "connect_remote",
+            "target_device_id": device.device_id,
+            "action": action,
+            "position_ms": posMs
+        ])
     }
 
     private func sendJamPlayTrack(_ tr: TrackItem, posMs: UInt64, isPlaying: Bool) {
@@ -958,6 +1051,43 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     applyGuestJamRoom(room)
                 }
             }
+        case "connect_devices":
+            if let arrObj = obj["devices"],
+               let arrData = try? JSONSerialization.data(withJSONObject: arrObj),
+               let list = try? JSONDecoder().decode([ConnectDeviceDTO].self, from: arrData) {
+                self.connectDevices = list
+            }
+        case "connect_play":
+            if let trObj = obj["track"],
+               let trData = try? JSONSerialization.data(withJSONObject: trObj),
+               let jtr = try? JSONDecoder().decode(JamTrackDTO.self, from: trData) {
+                let item = jtr.toTrackItem()
+                let pos = Double((obj["position_ms"] as? UInt64) ?? UInt64((obj["position_ms"] as? Int) ?? 0)) / 1000.0
+                let shouldPlay = (obj["is_playing"] as? Bool) ?? true
+                if !item.uri.isEmpty {
+                    queue = [item]
+                    queueIndex = 0
+                    startCurrentTrack(initialSeek: pos, autoPlay: shouldPlay)
+                }
+            }
+        case "connect_pause":
+            player?.pause()
+            isPlaying = false
+            updateNowPlayingInfo()
+            broadcastConnectState()
+        case "connect_remote":
+            let act = (obj["action"] as? String) ?? "toggle"
+            switch act {
+            case "toggle": togglePlayPause()
+            case "pause": pause()
+            case "play": resume()
+            case "next": playNext()
+            case "prev": playPrev()
+            case "seek":
+                let pos = Double((obj["position_ms"] as? UInt64) ?? UInt64((obj["position_ms"] as? Int) ?? 0)) / 1000.0
+                seek(to: pos)
+            default: break
+            }
         default:
             break
         }
@@ -1019,6 +1149,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 guard self.playGeneration == generation else { return }
                 self.currentArtwork = art
                 self.updateNowPlayingInfo()
+        self.broadcastConnectState()
             }
         }
     }

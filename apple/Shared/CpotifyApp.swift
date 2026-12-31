@@ -131,6 +131,9 @@ struct RootView: View {
         .sheet(isPresented: $store.showRecap) {
             YearRecapSheet().environmentObject(store)
         }
+        .sheet(isPresented: $store.showDevices) {
+            DevicesSheet().environmentObject(store)
+        }
     }
 }
 
@@ -272,6 +275,15 @@ struct HomeTabView: View {
                             .foregroundColor(.cpMuted)
                     }
                     Spacer()
+                    Button { store.showDevices = true } label: {
+                        Image(systemName: "hifispeaker.2.fill")
+                            .font(.subheadline)
+                            .foregroundColor(store.connectDevices.count > 1 ? .cpAccent : .cpText.opacity(0.8))
+                            .frame(width: 36, height: 36)
+                            .background(Color.cpGlass, in: Circle())
+                            .overlay(Circle().stroke(Color.cpRim, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                     Button { store.loadHome() } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.subheadline)
@@ -1013,6 +1025,15 @@ struct NowPlayingSheet: View {
                     Spacer()
                     HStack(spacing: 8) {
                         Button {
+                            store.showDevices = true
+                        } label: {
+                            Image(systemName: "hifispeaker.2.fill")
+                                .foregroundColor(store.connectDevices.count > 1 ? .cpAccent : .cpText)
+                                .frame(width: 36, height: 36)
+                                .background(Color.cpGlass, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        Button {
                             withAnimation { mode = (mode == 1 ? 0 : 1) }
                         } label: {
                             Image(systemName: "quote.bubble.fill")
@@ -1169,6 +1190,112 @@ struct NowPlayingSheet: View {
         guard let idx = store.syncedLyrics.firstIndex(of: line) else { return false }
         let nextTime = idx + 1 < store.syncedLyrics.count ? store.syncedLyrics[idx + 1].time : Double.infinity
         return store.currentTime >= line.time && store.currentTime < nextTime
+    }
+}
+
+struct DevicesSheet: View {
+    @EnvironmentObject var store: CpotifyStore
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        ZStack {
+            AmbientBackdrop(artURL: store.currentTrack?.art)
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Image(systemName: "hifispeaker.2.fill")
+                        .font(.title3)
+                        .foregroundColor(.cpAccent)
+                    Text("Устройства Cpotify Connect")
+                        .font(.headline.bold())
+                        .foregroundColor(.cpText)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark")
+                            .foregroundColor(.cpText)
+                            .frame(width: 34, height: 34)
+                            .background(Color.cpGlass, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if store.connectDevices.isEmpty {
+                    Text("Нет подключенных устройств. Открой Cpotify на ПК или Mac под тем же аккаунтом.")
+                        .font(.subheadline)
+                        .foregroundColor(.cpMuted)
+                        .padding(.top, 20)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            ForEach(store.connectDevices) { dev in
+                                let isMe = dev.device_id == store.localDeviceId
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: dev.device_type == "mobile" ? "iphone" : "desktopcomputer")
+                                            .font(.title2)
+                                            .foregroundColor(isMe ? .cpAccent : .cpText)
+                                            .frame(width: 36)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(isMe ? "\(dev.name) (это устройство)" : dev.name)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundColor(.cpText)
+                                            if let tr = dev.track {
+                                                Text("\(tr.title) · \(tr.artist)")
+                                                    .font(.caption)
+                                                    .foregroundColor(.cpMuted)
+                                                    .lineLimit(1)
+                                            } else {
+                                                Text(dev.is_playing ? "Воспроизведение" : "Онлайн")
+                                                    .font(.caption)
+                                                    .foregroundColor(.cpMuted)
+                                            }
+                                        }
+                                        Spacer()
+                                        Button {
+                                            store.transferPlayback(to: dev)
+                                        } label: {
+                                            Text(isMe ? "Забрать сюда" : "Передать")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(Color(red: 0.16, green: 0.06, blue: 0.0))
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 7)
+                                                .background(Color.cpAccent, in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+
+                                    if !isMe {
+                                        HStack(spacing: 18) {
+                                            Spacer()
+                                            Button { store.sendRemote("prev", to: dev) } label: {
+                                                Image(systemName: "backward.fill").foregroundColor(.cpText)
+                                            }.buttonStyle(.plain)
+                                            Button { store.sendRemote("toggle", to: dev) } label: {
+                                                Image(systemName: dev.is_playing ? "pause.fill" : "play.fill")
+                                                    .foregroundColor(.cpAccent)
+                                            }.buttonStyle(.plain)
+                                            Button { store.sendRemote("next", to: dev) } label: {
+                                                Image(systemName: "forward.fill").foregroundColor(.cpText)
+                                            }.buttonStyle(.plain)
+                                            Spacer()
+                                        }
+                                        .padding(.top, 4)
+                                    }
+                                }
+                                .padding(14)
+                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .stroke(isMe ? Color.cpAccent.opacity(0.5) : Color.cpRim, lineWidth: 1)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer()
+            }
+            .padding(20)
+        }
+        .onAppear { store.connectJamIfNeeded() }
     }
 }
 
