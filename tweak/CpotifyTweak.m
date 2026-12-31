@@ -20,6 +20,8 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
     return raw;
 }
 
+@class CpotifyIslandLyricsView;
+
 @interface CpotifyTweakManager : NSObject
 @property (nonatomic, assign) BOOL enableCanvasWallpaper;
 @property (nonatomic, assign) BOOL enableVideoCanvas;
