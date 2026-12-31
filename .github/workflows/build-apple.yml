@@ -31,7 +31,7 @@ jobs:
           else
             echo "ios=false" >> $GITHUB_OUTPUT
           fi
-          if echo "$CHANGED" | grep -qE '^tweak/'; then
+          if echo "$CHANGED" | grep -qE '^(tweak/|\.github/workflows/)'; then
             echo "tweak=true" >> $GITHUB_OUTPUT
           else
             echo "tweak=false" >> $GITHUB_OUTPUT
@@ -155,7 +155,7 @@ jobs:
     name: Build iOS 17 Rootless Tweak (.deb)
     needs: detect-changes
     if: needs.detect-changes.outputs.tweak == 'true'
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
