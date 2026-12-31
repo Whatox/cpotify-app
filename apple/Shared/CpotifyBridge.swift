@@ -1625,8 +1625,9 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                        (eResp as? HTTPURLResponse)?.statusCode == 200,
                        let arr = try? JSONSerialization.jsonObject(with: eData) as? [[String: Any]],
                        let path = arr.first?["external_asset_path"] as? String, !path.isEmpty {
-                        largeImg = "mp:\(path)"
-                        await MainActor.run { self.discordExternalAssetCache[artUrl] = largeImg }
+                        let resolvedImg = "mp:\(path)"
+                        largeImg = resolvedImg
+                        await MainActor.run { self.discordExternalAssetCache[artUrl] = resolvedImg }
                     }
                 }
             }
