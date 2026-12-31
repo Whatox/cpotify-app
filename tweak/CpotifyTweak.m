@@ -1,4 +1,4 @@
-// Cpotify LockScreen & Lyrics Tweak v1.0.5
+// Cpotify LockScreen & Lyrics Tweak v1.0.5 (clean 2D parallax + always-on lockscreen lyrics)
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
