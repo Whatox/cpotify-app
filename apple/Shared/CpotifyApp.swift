@@ -35,36 +35,41 @@ struct AmbientBackdrop: View {
     let artURL: String?
 
     var body: some View {
-        ZStack {
-            Color.cpBg.ignoresSafeArea()
-            if let artURL, !artURL.isEmpty, let u = URL(string: artURL) {
-                AsyncImage(url: u) { img in
-                    img.resizable()
-                        .scaledToFill()
-                        .blur(radius: 72)
-                        .opacity(0.32)
-                        .scaleEffect(1.3)
-                } placeholder: {
-                    EmptyView()
+        GeometryReader { geo in
+            ZStack {
+                Color.cpBg
+                if let artURL, !artURL.isEmpty, let u = URL(string: artURL) {
+                    AsyncImage(url: u) { img in
+                        img.resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .blur(radius: 64)
+                            .opacity(0.32)
+                            .scaleEffect(1.25)
+                            .clipped()
+                    } placeholder: {
+                        EmptyView()
+                    }
+                    .animation(.easeInOut(duration: 0.6), value: artURL)
+                } else {
+                    RadialGradient(
+                        colors: [Color.cpAccent.opacity(0.18), Color.clear],
+                        center: .top,
+                        startRadius: 20,
+                        endRadius: 420
+                    )
                 }
-                .ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.6), value: artURL)
-            } else {
-                RadialGradient(
-                    colors: [Color.cpAccent.opacity(0.18), Color.clear],
-                    center: .top,
-                    startRadius: 20,
-                    endRadius: 420
+                LinearGradient(
+                    colors: [Color.black.opacity(0.25), Color.black.opacity(0.74)],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                .ignoresSafeArea()
             }
-            LinearGradient(
-                colors: [Color.black.opacity(0.25), Color.black.opacity(0.72)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 

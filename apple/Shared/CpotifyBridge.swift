@@ -206,6 +206,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var currentArtwork: MPMediaItemArtwork?
     #if os(iOS)
     private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var isInForeground: Bool = true
     #endif
 
     override init() {
@@ -214,6 +215,39 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         configureRemoteCommands()
         #if os(iOS)
         UIApplication.shared.beginReceivingRemoteControlEvents()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isInForeground = false
+                self.updateNowPlayingInfo()
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isInForeground = false
+                self.updateNowPlayingInfo()
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isInForeground = true
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
+        }
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil,
@@ -592,6 +626,12 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     private func updateNowPlayingInfo() {
+        #if os(iOS)
+        if isInForeground {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        #endif
         guard let track = currentTrack else { return }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
