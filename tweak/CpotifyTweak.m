@@ -1,6 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreMotion/CoreMotion.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
@@ -31,6 +33,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 
 @property (nonatomic, assign) BOOL isPlaying;
 @property (nonatomic, assign) BOOL hasSyncedLyrics;
+@property (nonatomic, assign) BOOL coverSheetVisible;
 @property (nonatomic, copy) NSString *trackId;
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, copy) NSString *artist;
@@ -44,34 +47,48 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 @property (nonatomic, strong) NSHashTable<UIView *> *islandLyricsViews;
 @property (nonatomic, strong) UIWindow *islandWindow;
 @property (nonatomic, strong) CpotifyIslandLyricsView *floatingIslandView;
+@property (nonatomic, strong) CMMotionManager *motionManager;
 + (instancetype)shared;
 - (void)reloadPrefs;
 - (void)reloadNowPlaying;
+- (void)setCoverSheetVisible:(BOOL)visible;
 @end
 
+// iOS 26 Apple Music Lock Screen style backdrop:
+// - Full-screen ambient blurred artwork wash (seamless top/bottom color glow)
+// - Crisp hero square artwork / muted MP4 Canvas with soft top & bottom feathered fade
+// - Hardware parallax + subtle 3D accelerometer tilt
 @interface CpotifyBackdropView : UIView
+@property (nonatomic, strong) UIImageView *ambientBgView;
+@property (nonatomic, strong) UIVisualEffectView *ambientBlurView;
+@property (nonatomic, strong) UIView *heroContainer;
 @property (nonatomic, strong) UIImageView *artworkView;
 @property (nonatomic, strong) AVQueuePlayer *videoPlayer;
 @property (nonatomic, strong) AVPlayerLooper *videoLooper;
 @property (nonatomic, strong) AVPlayerLayer *videoLayer;
+@property (nonatomic, strong) CAGradientLayer *heroFadeMask;
 @property (nonatomic, strong) CAGradientLayer *vignetteLayer;
 @property (nonatomic, copy) NSString *loadedArtworkURL;
 @property (nonatomic, copy) NSString *loadedCanvasURL;
 - (void)applyState:(CpotifyTweakManager *)mgr;
+- (void)applyTiltRoll:(double)roll pitch:(double)pitch;
 @end
 
 @interface CpotifyLockLyricsView : UIView
 @property (nonatomic, strong) UIVisualEffectView *blurView;
 @property (nonatomic, strong) UILabel *primaryLabel;
-@property (nonatomic, strong) UILabel *secondaryLabel;
-@property (nonatomic, copy) NSString *lastLine;
+@property (nonatomic, copy) NSString *targetLine;
+@property (nonatomic, assign) NSUInteger shownChars;
+@property (nonatomic, strong) NSTimer *typeTimer;
 - (void)applyState:(CpotifyTweakManager *)mgr;
 @end
 
 @interface CpotifyIslandLyricsView : UIView
 @property (nonatomic, strong) UIVisualEffectView *blurView;
 @property (nonatomic, strong) UILabel *lineLabel;
-@property (nonatomic, copy) NSString *lastLine;
+@property (nonatomic, copy) NSString *targetLine;
+@property (nonatomic, assign) NSUInteger shownChars;
+@property (nonatomic, strong) NSTimer *typeTimer;
 - (void)applyState:(CpotifyTweakManager *)mgr;
 @end
 
@@ -85,35 +102,94 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         self.alpha = 0.0;
         self.backgroundColor = [UIColor blackColor];
 
-        _artworkView = [[UIImageView alloc] initWithFrame:self.bounds];
+        // 1. Full-screen ambient color wash (blurred album cover extending top to bottom)
+        _ambientBgView = [[UIImageView alloc] initWithFrame:self.bounds];
+        _ambientBgView.contentMode = UIViewContentModeScaleAspectFill;
+        _ambientBgView.clipsToBounds = YES;
+        [self addSubview:_ambientBgView];
+
+        UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterialDark];
+        _ambientBlurView = [[UIVisualEffectView alloc] initWithEffect:blur];
+        _ambientBlurView.frame = self.bounds;
+        _ambientBlurView.alpha = 0.92;
+        [self addSubview:_ambientBlurView];
+
+        // 2. Crisp hero artwork / Canvas container (feathered softly into ambient top & bottom)
+        _heroContainer = [[UIView alloc] initWithFrame:self.bounds];
+        _heroContainer.clipsToBounds = YES;
+        [self addSubview:_heroContainer];
+
+        _artworkView = [[UIImageView alloc] initWithFrame:_heroContainer.bounds];
         _artworkView.contentMode = UIViewContentModeScaleAspectFill;
         _artworkView.clipsToBounds = YES;
-        _artworkView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [self addSubview:_artworkView];
+        [_heroContainer addSubview:_artworkView];
 
         _videoLayer = [AVPlayerLayer layer];
         _videoLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
         _videoLayer.hidden = YES;
-        [self.layer addSublayer:_videoLayer];
+        [_heroContainer.layer addSublayer:_videoLayer];
 
-        _vignetteLayer = [CAGradientLayer layer];
-        _vignetteLayer.colors = @[
-            (id)[UIColor colorWithWhite:0.0 alpha:0.30].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.12].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.65].CGColor,
-            (id)[UIColor colorWithWhite:0.0 alpha:0.88].CGColor
+        // Feathered vertical alpha mask so hero art fades smoothly into the blurred top clock & bottom player
+        _heroFadeMask = [CAGradientLayer layer];
+        _heroFadeMask.colors = @[
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.95].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:1.0].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.85].CGColor,
+            (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
         ];
-        _vignetteLayer.locations = @[@0.0, @0.38, @0.72, @1.0];
+        _heroFadeMask.locations = @[@0.0, @0.16, @0.55, @0.78, @1.0];
+        _heroContainer.layer.mask = _heroFadeMask;
+
+        // 3. Soft dark vignette for clock & media controls readability
+        _vignetteLayer = [CAGradientLayer layer];
+        _vignetteLayer.locations = @[@0.0, @0.30, @0.70, @1.0];
         [self.layer addSublayer:_vignetteLayer];
+
+        // Built-in UIKit subtle parallax as baseline
+        UIInterpolatingMotionEffect *mx = [[UIInterpolatingMotionEffect alloc] initWithKeyPath:@"center.x" type:UIInterpolatingMotionEffectTypeTiltAlongHorizontalAxis];
+        mx.minimumRelativeValue = @(-18);
+        mx.maximumRelativeValue = @(18);
+        UIInterpolatingMotionEffect *my = [[UIInterpolatingMotionEffect alloc] initWithKeyPath:@"center.y" type:UIInterpolatingMotionEffectTypeTiltAlongVerticalAxis];
+        my.minimumRelativeValue = @(-12);
+        my.maximumRelativeValue = @(12);
+        UIMotionEffectGroup *grp = [[UIMotionEffectGroup alloc] init];
+        grp.motionEffects = @[mx, my];
+        [_heroContainer addMotionEffect:grp];
     }
     return self;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    _artworkView.frame = self.bounds;
-    _videoLayer.frame = self.bounds;
-    _vignetteLayer.frame = self.bounds;
+    CGRect b = self.bounds;
+    _ambientBgView.frame = CGRectInset(b, -30, -30);
+    _ambientBlurView.frame = b;
+
+    // Position hero artwork in the upper-middle 78% of screen with extra bleed for 3D tilt
+    CGFloat bleedX = 28.0;
+    CGFloat bleedY = 24.0;
+    CGFloat heroH = b.size.height * 0.78;
+    _heroContainer.bounds = CGRectMake(0, 0, b.size.width + bleedX * 2.0, heroH + bleedY * 2.0);
+    _heroContainer.center = CGPointMake(b.size.width * 0.5, heroH * 0.5 + 10.0);
+
+    _artworkView.frame = _heroContainer.bounds;
+    _videoLayer.frame = _heroContainer.bounds;
+    _heroFadeMask.frame = _heroContainer.bounds;
+    _vignetteLayer.frame = b;
+}
+
+- (void)applyTiltRoll:(double)roll pitch:(double)pitch {
+    if (self.alpha < 0.05) return;
+    double r = fmax(-0.35, fmin(0.35, roll));
+    double p = fmax(-0.35, fmin(0.35, pitch));
+    CATransform3D t = CATransform3DIdentity;
+    t.m34 = -1.0 / 900.0;
+    t = CATransform3DTranslate(t, (CGFloat)(r * 42.0), (CGFloat)(p * 28.0), 0.0);
+    t = CATransform3DRotate(t, (CGFloat)(r * 0.22), 0.0, 1.0, 0.0);
+    t = CATransform3DRotate(t, (CGFloat)(-p * 0.18), 1.0, 0.0, 0.0);
+    t = CATransform3DScale(t, 1.04, 1.04, 1.0);
+    _heroContainer.layer.transform = t;
 }
 
 - (void)stopVideo {
@@ -129,10 +205,10 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
     BOOL show = mgr.enableCanvasWallpaper && mgr.isPlaying && (mgr.artworkURL.length > 0 || mgr.canvasURL.length > 0);
     CGFloat dim = MAX(0.10, MIN(0.80, mgr.wallpaperDim));
     _vignetteLayer.colors = @[
-        (id)[UIColor colorWithWhite:0.0 alpha:dim * 0.85].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:dim * 0.35].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:MIN(0.90, dim + 0.32)].CGColor,
-        (id)[UIColor colorWithWhite:0.0 alpha:MIN(0.96, dim + 0.52)].CGColor
+        (id)[UIColor colorWithWhite:0.0 alpha:dim * 0.70].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:dim * 0.22].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:MIN(0.88, dim + 0.30)].CGColor,
+        (id)[UIColor colorWithWhite:0.0 alpha:MIN(0.95, dim + 0.50)].CGColor
     ];
 
     if (!show) {
@@ -141,7 +217,6 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         return;
     }
 
-    // Load artwork image (always as base / fallback, proxied through cpotify.legitplayer.club)
     NSString *artSrc = cpotifyProxiedURL(mgr.artworkURL);
     if (artSrc.length > 0 && ![artSrc isEqualToString:_loadedArtworkURL]) {
         _loadedArtworkURL = [artSrc copy];
@@ -156,15 +231,15 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     __strong typeof(weakSelf) strongSelf = weakSelf;
                     if (!strongSelf || ![strongSelf.loadedArtworkURL isEqualToString:expected]) return;
-                    [UIView transitionWithView:strongSelf.artworkView duration:0.4 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
+                    [UIView transitionWithView:strongSelf.artworkView duration:0.45 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
                         strongSelf.artworkView.image = img;
+                        strongSelf.ambientBgView.image = img;
                     } completion:nil];
                 });
             }] resume];
         }
     }
 
-    // Load muted looping MP4 Canvas if available and enabled
     if (mgr.enableVideoCanvas && mgr.canvasURL.length > 0) {
         if (![mgr.canvasURL isEqualToString:_loadedCanvasURL]) {
             [self stopVideo];
@@ -195,6 +270,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 
 @end
 
+// Single-line synced lyrics pill above the Lock Screen media player with letter-by-letter typewriter animation
 @implementation CpotifyLockLyricsView
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -202,10 +278,10 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
     if (self) {
         self.userInteractionEnabled = NO;
         self.alpha = 0.0;
-        self.layer.cornerRadius = 18.0;
+        self.layer.cornerRadius = 16.0;
         self.layer.masksToBounds = YES;
         self.layer.borderWidth = 0.75;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
 
         UIBlurEffect *blur = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark];
         _blurView = [[UIVisualEffectView alloc] initWithEffect:blur];
@@ -214,44 +290,61 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         [self addSubview:_blurView];
 
         _primaryLabel = [[UILabel alloc] init];
-        _primaryLabel.font = [UIFont systemFontOfSize:15.5 weight:UIFontWeightBold];
+        _primaryLabel.font = [UIFont systemFontOfSize:15.0 weight:UIFontWeightBold];
         _primaryLabel.textColor = [UIColor whiteColor];
         _primaryLabel.textAlignment = NSTextAlignmentCenter;
         _primaryLabel.numberOfLines = 2;
+        _primaryLabel.adjustsFontSizeToFitWidth = YES;
+        _primaryLabel.minimumScaleFactor = 0.80;
         [_blurView.contentView addSubview:_primaryLabel];
-
-        _secondaryLabel = [[UILabel alloc] init];
-        _secondaryLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
-        _secondaryLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.55];
-        _secondaryLabel.textAlignment = NSTextAlignmentCenter;
-        _secondaryLabel.numberOfLines = 1;
-        [_blurView.contentView addSubview:_secondaryLabel];
     }
     return self;
 }
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    CGFloat w = self.bounds.size.width;
-    CGFloat h = self.bounds.size.height;
-    _primaryLabel.frame = CGRectMake(14, 8, w - 28, h * 0.56);
-    _secondaryLabel.frame = CGRectMake(14, h * 0.62, w - 28, h * 0.30);
+    _primaryLabel.frame = CGRectInset(self.bounds, 14, 6);
+}
+
+- (void)startTypewriterFor:(NSString *)line {
+    [_typeTimer invalidate];
+    _typeTimer = nil;
+    _targetLine = [line copy];
+    _shownChars = 0;
+    if (line.length == 0) {
+        _primaryLabel.text = @"";
+        return;
+    }
+    double interval = fmax(0.015, fmin(0.032, 1.15 / (double)line.length));
+    __weak typeof(self) weakSelf = self;
+    _typeTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer * _Nonnull timer) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.targetLine) { [timer invalidate]; return; }
+        s.shownChars += 1;
+        if (s.shownChars >= s.targetLine.length) {
+            s.primaryLabel.text = s.targetLine;
+            [timer invalidate];
+            s.typeTimer = nil;
+        } else {
+            NSRange rng = [s.targetLine rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, s.shownChars)];
+            s.primaryLabel.text = [s.targetLine substringWithRange:rng];
+        }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_typeTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)applyState:(CpotifyTweakManager *)mgr {
-    BOOL show = mgr.enableLockScreenLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0;
+    BOOL show = mgr.enableLockScreenLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0 && mgr.coverSheetVisible;
     if (!show) {
-        [UIView animateWithDuration:0.25 animations:^{ self.alpha = 0.0; }];
+        [_typeTimer invalidate];
+        _typeTimer = nil;
+        [UIView animateWithDuration:0.22 animations:^{ self.alpha = 0.0; }];
         return;
     }
-    if (![mgr.lyricLine isEqualToString:_lastLine]) {
-        _lastLine = [mgr.lyricLine copy];
-        [UIView transitionWithView:self duration:0.22 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
-            self.primaryLabel.text = mgr.lyricLine;
-            self.secondaryLabel.text = mgr.nextLyricLine ?: @"";
-        } completion:nil];
+    if (![mgr.lyricLine isEqualToString:_targetLine]) {
+        [self startTypewriterFor:mgr.lyricLine];
     }
-    [UIView animateWithDuration:0.25 animations:^{ self.alpha = 1.0; }];
+    [UIView animateWithDuration:0.22 animations:^{ self.alpha = 1.0; }];
     if (self.superview) {
         [self.superview bringSubviewToFront:self];
     }
@@ -259,6 +352,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 
 @end
 
+// Compact synced lyrics pill under Dynamic Island with letter-by-letter typewriter
 @implementation CpotifyIslandLyricsView
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -292,19 +386,46 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
     _lineLabel.frame = CGRectInset(self.bounds, 12, 4);
 }
 
-- (void)applyState:(CpotifyTweakManager *)mgr {
-    BOOL show = mgr.enableIslandLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0;
-    if (!show) {
-        [UIView animateWithDuration:0.22 animations:^{ self.alpha = 0.0; }];
+- (void)startTypewriterFor:(NSString *)line {
+    [_typeTimer invalidate];
+    _typeTimer = nil;
+    _targetLine = [line copy];
+    _shownChars = 0;
+    if (line.length == 0) {
+        _lineLabel.text = @"";
         return;
     }
-    if (![mgr.lyricLine isEqualToString:_lastLine]) {
-        _lastLine = [mgr.lyricLine copy];
-        [UIView transitionWithView:self.lineLabel duration:0.20 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
-            self.lineLabel.text = mgr.lyricLine;
-        } completion:nil];
+    double interval = fmax(0.015, fmin(0.032, 1.15 / (double)line.length));
+    __weak typeof(self) weakSelf = self;
+    _typeTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer * _Nonnull timer) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.targetLine) { [timer invalidate]; return; }
+        s.shownChars += 1;
+        if (s.shownChars >= s.targetLine.length) {
+            s.lineLabel.text = s.targetLine;
+            [timer invalidate];
+            s.typeTimer = nil;
+        } else {
+            NSRange rng = [s.targetLine rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, s.shownChars)];
+            s.lineLabel.text = [s.targetLine substringWithRange:rng];
+        }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_typeTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)applyState:(CpotifyTweakManager *)mgr {
+    // Only show under Dynamic Island when unlocked (not duplicating Lock Screen pill)
+    BOOL show = mgr.enableIslandLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0 && !mgr.coverSheetVisible;
+    if (!show) {
+        [_typeTimer invalidate];
+        _typeTimer = nil;
+        [UIView animateWithDuration:0.20 animations:^{ self.alpha = 0.0; }];
+        return;
     }
-    [UIView animateWithDuration:0.22 animations:^{ self.alpha = 1.0; }];
+    if (![mgr.lyricLine isEqualToString:_targetLine]) {
+        [self startTypewriterFor:mgr.lyricLine];
+    }
+    [UIView animateWithDuration:0.20 animations:^{ self.alpha = 1.0; }];
 }
 
 @end
@@ -326,13 +447,46 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         _enableLockScreenLyrics = YES;
         _enableIslandLyrics = YES;
         _wallpaperDim = 0.35;
+        _coverSheetVisible = YES;
         _backdropViews = [NSHashTable weakObjectsHashTable];
         _lockLyricsViews = [NSHashTable weakObjectsHashTable];
         _islandLyricsViews = [NSHashTable weakObjectsHashTable];
+        _motionManager = [[CMMotionManager alloc] init];
+        _motionManager.deviceMotionUpdateInterval = 1.0 / 45.0;
         [self reloadPrefs];
         [self reloadNowPlaying];
     }
     return self;
+}
+
+- (void)updateMotionTracking {
+    BOOL wantMotion = _coverSheetVisible && _enableCanvasWallpaper && _isPlaying;
+    if (wantMotion) {
+        if (!_motionManager.isDeviceMotionActive && _motionManager.isDeviceMotionAvailable) {
+            __weak typeof(self) weakSelf = self;
+            [_motionManager startDeviceMotionUpdatesToQueue:[NSOperationQueue mainQueue] withHandler:^(CMDeviceMotion * _Nullable motion, NSError * _Nullable error) {
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s || !motion || error) return;
+                // Gravity x/y gives smooth tilt angles independent of compass drift
+                double roll = motion.gravity.x;
+                double pitch = motion.gravity.y + 0.55; // neutral handheld angle
+                for (CpotifyBackdropView *v in [s.backdropViews allObjects]) {
+                    [v applyTiltRoll:roll pitch:pitch];
+                }
+            }];
+        }
+    } else {
+        if (_motionManager.isDeviceMotionActive) {
+            [_motionManager stopDeviceMotionUpdates];
+        }
+    }
+}
+
+- (void)setCoverSheetVisible:(BOOL)visible {
+    if (_coverSheetVisible == visible) return;
+    _coverSheetVisible = visible;
+    [self updateMotionTracking];
+    [self notifyViews];
 }
 
 - (void)reloadPrefs {
@@ -345,6 +499,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         if (dict[@"enableIslandLyrics"]) _enableIslandLyrics = [dict[@"enableIslandLyrics"] boolValue];
         if (dict[@"wallpaperDim"]) _wallpaperDim = [dict[@"wallpaperDim"] doubleValue];
     }
+    [self updateMotionTracking];
     [self notifyViews];
 }
 
@@ -353,6 +508,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
     if (!data) data = [NSData dataWithContentsOfFile:kNowPlayingPathTmp];
     if (!data) {
         _isPlaying = NO;
+        [self updateMotionTracking];
         [self notifyViews];
         return;
     }
@@ -371,6 +527,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
     _canvasURL = [obj[@"canvas_url"] isKindOfClass:[NSString class]] ? obj[@"canvas_url"] : @"";
     _lyricLine = [obj[@"lyric_line"] isKindOfClass:[NSString class]] ? obj[@"lyric_line"] : @"";
     _nextLyricLine = [obj[@"next_lyric_line"] isKindOfClass:[NSString class]] ? obj[@"next_lyric_line"] : @"";
+    [self updateMotionTracking];
     [self notifyViews];
 }
 
@@ -416,16 +573,15 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 
 @end
 
-// ---- Runtime Swizzling for iOS 17 SpringBoard (CSCoverSheetViewController & SBUISystemApertureViewController) ----
+// ---- Runtime Swizzling for iOS 17 SpringBoard ----
 
 static IMP origCSViewDidLoad = NULL;
 static IMP origCSViewDidLayout = NULL;
-static IMP origSAViewDidLoad = NULL;
-static IMP origSAViewDidLayout = NULL;
+static IMP origCSViewWillAppear = NULL;
+static IMP origCSViewDidDisappear = NULL;
 
 static const NSInteger kTagBackdrop = 0xC9071F1;
 static const NSInteger kTagLockLyrics = 0xC9071F2;
-static const NSInteger kTagIslandLyrics = 0xC9071F3;
 
 static void cpotify_cs_viewDidLoad(UIViewController *self, SEL _cmd) {
     if (origCSViewDidLoad) ((void (*)(id, SEL))origCSViewDidLoad)(self, _cmd);
@@ -442,13 +598,26 @@ static void cpotify_cs_viewDidLoad(UIViewController *self, SEL _cmd) {
 
     if (![self.view viewWithTag:kTagLockLyrics]) {
         CGRect b = self.view.bounds;
-        CpotifyLockLyricsView *lv = [[CpotifyLockLyricsView alloc] initWithFrame:CGRectMake(20, MAX(120, b.size.height - 295), b.size.width - 40, 62)];
+        CGFloat pillW = MIN(b.size.width - 36.0, 360.0);
+        CGFloat pillH = 48.0;
+        CGFloat y = MAX(140.0, b.size.height - 375.0);
+        CpotifyLockLyricsView *lv = [[CpotifyLockLyricsView alloc] initWithFrame:CGRectMake((b.size.width - pillW) * 0.5, y, pillW, pillH)];
         lv.tag = kTagLockLyrics;
         lv.layer.zPosition = 9999;
         [self.view addSubview:lv];
         [[CpotifyTweakManager shared].lockLyricsViews addObject:lv];
         [lv applyState:[CpotifyTweakManager shared]];
     }
+}
+
+static void cpotify_cs_viewWillAppear(UIViewController *self, SEL _cmd, BOOL animated) {
+    if (origCSViewWillAppear) ((void (*)(id, SEL, BOOL))origCSViewWillAppear)(self, _cmd, animated);
+    [[CpotifyTweakManager shared] setCoverSheetVisible:YES];
+}
+
+static void cpotify_cs_viewDidDisappear(UIViewController *self, SEL _cmd, BOOL animated) {
+    if (origCSViewDidDisappear) ((void (*)(id, SEL, BOOL))origCSViewDidDisappear)(self, _cmd, animated);
+    [[CpotifyTweakManager shared] setCoverSheetVisible:NO];
 }
 
 static void cpotify_cs_viewDidLayout(UIViewController *self, SEL _cmd) {
@@ -459,35 +628,12 @@ static void cpotify_cs_viewDidLayout(UIViewController *self, SEL _cmd) {
     if (bg) bg.frame = b;
     UIView *lv = [self.view viewWithTag:kTagLockLyrics];
     if (lv) {
-        CGFloat pillW = MIN(b.size.width - 36.0, 380.0);
-        CGFloat pillH = 62.0;
-        CGFloat y = MAX(140.0, b.size.height - 305.0);
+        CGFloat pillW = MIN(b.size.width - 36.0, 360.0);
+        CGFloat pillH = 48.0;
+        // Positioned right above the Lock Screen media player (green line on user's screenshot)
+        CGFloat y = MAX(140.0, b.size.height - 375.0);
         lv.frame = CGRectMake((b.size.width - pillW) * 0.5, y, pillW, pillH);
         [self.view bringSubviewToFront:lv];
-    }
-}
-
-static void cpotify_sa_viewDidLoad(UIViewController *self, SEL _cmd) {
-    if (origSAViewDidLoad) ((void (*)(id, SEL))origSAViewDidLoad)(self, _cmd);
-    if (!self.view) return;
-    if (![self.view viewWithTag:kTagIslandLyrics]) {
-        CGRect b = self.view.bounds;
-        CpotifyIslandLyricsView *iv = [[CpotifyIslandLyricsView alloc] initWithFrame:CGRectMake(24, 56, MAX(220, b.size.width - 48), 30)];
-        iv.tag = kTagIslandLyrics;
-        [self.view addSubview:iv];
-        [[CpotifyTweakManager shared].islandLyricsViews addObject:iv];
-        [iv applyState:[CpotifyTweakManager shared]];
-    }
-}
-
-static void cpotify_sa_viewDidLayout(UIViewController *self, SEL _cmd) {
-    if (origSAViewDidLayout) ((void (*)(id, SEL))origSAViewDidLayout)(self, _cmd);
-    if (!self.view) return;
-    UIView *iv = [self.view viewWithTag:kTagIslandLyrics];
-    if (iv) {
-        CGRect b = self.view.bounds;
-        CGFloat w = MIN(b.size.width - 40.0, 320.0);
-        iv.frame = CGRectMake((b.size.width - w) * 0.5, 58.0, w, 30.0);
     }
 }
 
@@ -509,7 +655,7 @@ static void hookMethod(Class cls, SEL sel, IMP replacement, IMP *origOut) {
 __attribute__((constructor))
 static void CpotifyTweakInit(void) {
     @autoreleasepool {
-        [@"loaded\n" writeToFile:@"/tmp/cpotify_tweak_loaded.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"loaded-1.0.3\n" writeToFile:@"/tmp/cpotify_tweak_loaded.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,
@@ -530,9 +676,7 @@ static void CpotifyTweakInit(void) {
         Class csClass = NSClassFromString(@"CSCoverSheetViewController");
         hookMethod(csClass, @selector(viewDidLoad), (IMP)cpotify_cs_viewDidLoad, &origCSViewDidLoad);
         hookMethod(csClass, @selector(viewDidLayoutSubviews), (IMP)cpotify_cs_viewDidLayout, &origCSViewDidLayout);
-
-        Class saClass = NSClassFromString(@"SBUISystemApertureViewController");
-        hookMethod(saClass, @selector(viewDidLoad), (IMP)cpotify_sa_viewDidLoad, &origSAViewDidLoad);
-        hookMethod(saClass, @selector(viewDidLayoutSubviews), (IMP)cpotify_sa_viewDidLayout, &origSAViewDidLayout);
+        hookMethod(csClass, @selector(viewWillAppear:), (IMP)cpotify_cs_viewWillAppear, &origCSViewWillAppear);
+        hookMethod(csClass, @selector(viewDidDisappear:), (IMP)cpotify_cs_viewDidDisappear, &origCSViewDidDisappear);
     }
 }

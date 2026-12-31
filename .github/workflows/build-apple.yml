@@ -169,13 +169,13 @@ jobs:
           mkdir -p dist/tweak_pkg/DEBIAN
           xcrun -sdk iphoneos clang -target arm64-apple-ios17.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
-            -framework UIKit -framework Foundation -framework CoreGraphics -framework AVFoundation -framework CoreMedia -framework QuartzCore \
+            -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreMotion -framework AVFoundation -framework CoreMedia -framework QuartzCore \
             -install_name /var/jb/Library/MobileSubstrate/DynamicLibraries/CpotifyTweak.dylib \
             tweak/CpotifyTweak.m \
             -o dist/CpotifyTweak-arm64.dylib
           xcrun -sdk iphoneos clang -target arm64e-apple-ios17.0 -isysroot "$SDK" \
             -dynamiclib -fobjc-arc -O2 \
-            -framework UIKit -framework Foundation -framework CoreGraphics -framework AVFoundation -framework CoreMedia -framework QuartzCore \
+            -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreMotion -framework AVFoundation -framework CoreMedia -framework QuartzCore \
             -install_name /var/jb/Library/MobileSubstrate/DynamicLibraries/CpotifyTweak.dylib \
             tweak/CpotifyTweak.m \
             -o dist/CpotifyTweak-arm64e.dylib
@@ -203,7 +203,7 @@ jobs:
           cat > dist/tweak_pkg/DEBIAN/control <<'EOF'
           Package: club.legitplayer.cpotifytweak
           Name: Cpotify LockScreen & Lyrics
-          Version: 1.0.2
+          Version: 1.0.3
           Architecture: iphoneos-arm64
           Maintainer: Cpotify <admin@legitplayer.club>
           Author: Cpotify
@@ -215,10 +215,10 @@ jobs:
           EOF
           chmod 0755 dist/tweak_pkg/DEBIAN
           chmod 0644 dist/tweak_pkg/DEBIAN/control
-          dpkg-deb -Zgzip --root-owner-group --build dist/tweak_pkg dist/club.legitplayer.cpotifytweak_1.0.2_iphoneos-arm64.deb
+          dpkg-deb -Zgzip --root-owner-group --build dist/tweak_pkg dist/club.legitplayer.cpotifytweak_1.0.3_iphoneos-arm64.deb
 
       - name: Upload iOS Tweak DEB artifact
         uses: actions/upload-artifact@v4
         with:
           name: Cpotify-LockScreen-Tweak-DEB
-          path: dist/club.legitplayer.cpotifytweak_1.0.2_iphoneos-arm64.deb
+          path: dist/club.legitplayer.cpotifytweak_1.0.3_iphoneos-arm64.deb
