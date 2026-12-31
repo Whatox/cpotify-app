@@ -21,6 +21,7 @@ targets:
       - sdk: SystemConfiguration.framework
       - sdk: AVFoundation.framework
       - sdk: MediaPlayer.framework
+      - sdk: SafariServices.framework
     settings:
       base:
         PRODUCT_NAME: Cpotify

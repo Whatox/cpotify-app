@@ -5,6 +5,7 @@ import SwiftUI
 
 #if os(iOS)
 import UIKit
+import SafariServices
 #elseif os(macOS)
 import AppKit
 #endif
@@ -152,11 +153,28 @@ enum CpotifyFFI {
     }
 }
 
+#if os(iOS)
+struct SafariAuthSheet: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let vc = SFSafariViewController(url: url)
+        vc.preferredBarTintColor = UIColor(red: 0.08, green: 0.07, blue: 0.06, alpha: 1.0)
+        vc.preferredControlTintColor = UIColor(red: 1.0, green: 0.55, blue: 0.34, alpha: 1.0)
+        vc.dismissButtonStyle = .cancel
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
+}
+#endif
+
 @MainActor
 final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var isAuthenticated = false
     @Published var authLoading = false
     @Published var authError: String?
+    @Published var oauthSheetURL: URL?
 
     @Published var user: UserDTO?
     @Published var likedTracks: [TrackItem] = []
@@ -185,11 +203,39 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var progressTimer: Timer?
     private var playGeneration: Int = 0
+    private var currentArtwork: MPMediaItemArtwork?
+    #if os(iOS)
+    private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
 
     override init() {
         super.init()
-        configureAudioSession()
+        activateAudioSession()
         configureRemoteCommands()
+        #if os(iOS)
+        UIApplication.shared.beginReceivingRemoteControlEvents()
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self,
+                  let info = note.userInfo,
+                  let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
+            Task { @MainActor in
+                if type == .began {
+                    self.isPlaying = false
+                    self.updateNowPlayingInfo()
+                } else if type == .ended {
+                    let optVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    if AVAudioSession.InterruptionOptions(rawValue: optVal).contains(.shouldResume) {
+                        self.resume()
+                    }
+                }
+            }
+        }
+        #endif
         Task.detached {
             CpotifyFFI.initEngine()
             let has = CpotifyFFI.hasSession()
@@ -202,11 +248,15 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func configureAudioSession() {
+    private func activateAudioSession() {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true, options: [])
+        } catch {
+            // Best-effort activation
+        }
         #endif
     }
 
@@ -258,16 +308,19 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             await MainActor.run {
                 #if os(iOS)
-                UIApplication.shared.open(url)
+                // Open inside in-app SFSafariViewController so Cpotify stays foreground
+                // and auto-dismisses the sheet the instant Spotify redirects back.
+                self.oauthSheetURL = url
                 #elseif os(macOS)
                 NSWorkspace.shared.open(url)
                 #endif
             }
-            for _ in 0..<300 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+            for _ in 0..<400 {
+                try? await Task.sleep(nanoseconds: 350_000_000)
                 guard let poll = CpotifyFFI.pollOAuth() else { continue }
                 if poll.status == "ok" {
                     await MainActor.run {
+                        self.oauthSheetURL = nil
                         self.authLoading = false
                         self.isAuthenticated = true
                         self.loadHome()
@@ -275,6 +328,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     return
                 } else if poll.status == "error" {
                     await MainActor.run {
+                        self.oauthSheetURL = nil
                         self.authLoading = false
                         self.authError = poll.error ?? "Ошибка входа"
                     }
@@ -282,6 +336,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 }
             }
             await MainActor.run {
+                self.oauthSheetURL = nil
                 self.authLoading = false
                 self.authError = "Время ожидания входа истекло"
             }
@@ -372,6 +427,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func resume() {
+        activateAudioSession()
         guard let player else {
             if currentTrack != nil { startCurrentTrack() }
             return
@@ -397,8 +453,10 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         isPlaying = false
         isBuffering = false
         currentTrack = nil
+        currentArtwork = nil
         currentTime = 0
         duration = 0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
     private func startCurrentTrack() {
@@ -407,9 +465,11 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         playGeneration += 1
         let gen = playGeneration
 
+        activateAudioSession()
         player?.stop()
         player = nil
         currentTrack = track
+        currentArtwork = nil
         currentTime = 0
         duration = track.durationSecs
         isPlaying = false
@@ -418,11 +478,35 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         syncedLyrics = []
         plainLyrics = ""
 
+        updateNowPlayingInfo()
+        loadArtwork(for: track, generation: gen)
         loadLyrics(for: track)
+
+        #if os(iOS)
+        if self.bgTask != .invalid {
+            UIApplication.shared.endBackgroundTask(self.bgTask)
+            self.bgTask = .invalid
+        }
+        self.bgTask = UIApplication.shared.beginBackgroundTask(withName: "CpotifyTrackLoad") { [weak self] in
+            Task { @MainActor in
+                guard let self, self.bgTask != .invalid else { return }
+                UIApplication.shared.endBackgroundTask(self.bgTask)
+                self.bgTask = .invalid
+            }
+        }
+        #endif
 
         Task.detached {
             let res = CpotifyFFI.prepareAudio(track.uri)
             await MainActor.run {
+                #if os(iOS)
+                defer {
+                    if self.bgTask != .invalid {
+                        UIApplication.shared.endBackgroundTask(self.bgTask)
+                        self.bgTask = .invalid
+                    }
+                }
+                #endif
                 guard self.playGeneration == gen else { return }
                 self.isBuffering = false
                 guard let res, res.ok, let path = res.path else {
@@ -430,6 +514,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                     return
                 }
                 do {
+                    self.activateAudioSession()
                     let url = URL(fileURLWithPath: path)
                     let avp = try AVAudioPlayer(contentsOf: url)
                     avp.delegate = self
@@ -443,6 +528,25 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 } catch {
                     self.playbackError = "Ошибка аудиоплеера: \(error.localizedDescription)"
                 }
+            }
+        }
+    }
+
+    private func loadArtwork(for track: TrackItem, generation: Int) {
+        guard let url = URL(string: track.art), !track.art.isEmpty else { return }
+        Task.detached {
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+            #if os(iOS)
+            guard let img = UIImage(data: data) else { return }
+            let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            #elseif os(macOS)
+            guard let img = NSImage(data: data) else { return }
+            let art = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            #endif
+            await MainActor.run {
+                guard self.playGeneration == generation else { return }
+                self.currentArtwork = art
+                self.updateNowPlayingInfo()
             }
         }
     }
@@ -489,14 +593,18 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     private func updateNowPlayingInfo() {
         guard let track = currentTrack else { return }
-        let info: [String: Any] = [
+        var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
+        if let art = currentArtwork {
+            info[MPMediaItemPropertyArtwork] = art
+        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
