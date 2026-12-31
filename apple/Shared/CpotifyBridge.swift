@@ -1682,12 +1682,21 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 }
             }
 
+            let safeDetails = track.title.count < 2 ? "\(track.title)  " : String(track.title.prefix(120))
+            let safeState = track.artist.count < 2 ? "\(track.artist)  " : String(track.artist.prefix(120))
+            #if os(iOS)
+            let plat = "ios"
+            #else
+            let plat = "desktop"
+            #endif
             var activity: [String: Any] = [
                 "name": "Cpotify",
                 "type": 2,
+                "platform": plat,
+                "created_at": nowMs,
                 "application_id": Self.discordAppId,
-                "details": track.title,
-                "state": track.artist,
+                "details": safeDetails,
+                "state": safeState,
             ]
             if endMs > startMs {
                 activity["timestamps"] = ["start": startMs, "end": endMs]
@@ -1695,7 +1704,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if !largeImg.isEmpty {
                 activity["assets"] = [
                     "large_image": largeImg,
-                    "large_text": track.album.isEmpty ? "Cpotify" : track.album
+                    "large_text": track.album.isEmpty ? "Cpotify" : String(track.album.prefix(120))
                 ]
             }
             var body: [String: Any] = ["activities": [activity]]
@@ -1719,9 +1728,15 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
                         UserDefaults.standard.set(newTok, forKey: "cp_discord_headless")
                     }
                 } else if !(200...299).contains(code) {
-                    let bodyStr = String(data: data, encoding: .utf8) ?? ""
+                    var errText = String(data: data, encoding: .utf8) ?? ""
+                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let errs = obj["errors"],
+                       let edata = try? JSONSerialization.data(withJSONObject: errs),
+                       let estr = String(data: edata, encoding: .utf8) {
+                        errText = estr
+                    }
                     await MainActor.run {
-                        self.discordError = "RPC HTTP \(code): \(bodyStr.prefix(120))"
+                        self.discordError = "RPC HTTP \(code): \(errText.prefix(260))"
                     }
                 }
             }
