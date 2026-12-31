@@ -16,6 +16,18 @@ targets:
       - path: Assets.xcassets
     info:
       path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Cpotify
+        CFBundleDevelopmentRegion: ru
+        LSRequiresIPhoneOS: true
+        UIBackgroundModes:
+          - audio
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSAllowsArbitraryLoads: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
     dependencies:
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
