@@ -1,4 +1,4 @@
-// Cpotify LockScreen & Lyrics Tweak v1.0.4
+// Cpotify LockScreen & Lyrics Tweak v1.0.5
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
@@ -118,6 +118,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
         // Smooth top/bottom dark vignette for clock & media player readability
         _vignetteLayer = [CAGradientLayer layer];
         _vignetteLayer.locations = @[@0.0, @0.26, @0.62, @1.0];
+        _vignetteLayer.zPosition = 10.0;
         [self.layer addSublayer:_vignetteLayer];
 
         // Built-in UIKit parallax
@@ -149,15 +150,10 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 
 - (void)applyTiltRoll:(double)roll pitch:(double)pitch {
     if (self.alpha < 0.05) return;
-    double r = fmax(-0.32, fmin(0.32, roll));
-    double p = fmax(-0.32, fmin(0.32, pitch));
-    CATransform3D t = CATransform3DIdentity;
-    t.m34 = -1.0 / 950.0;
-    t = CATransform3DTranslate(t, (CGFloat)(r * 34.0), (CGFloat)(p * 24.0), 0.0);
-    t = CATransform3DRotate(t, (CGFloat)(r * 0.16), 0.0, 1.0, 0.0);
-    t = CATransform3DRotate(t, (CGFloat)(-p * 0.14), 1.0, 0.0, 0.0);
-    t = CATransform3DScale(t, 1.03, 1.03, 1.0);
-    _heroContainer.layer.transform = t;
+    double r = fmax(-0.35, fmin(0.35, roll));
+    double p = fmax(-0.35, fmin(0.35, pitch));
+    // Pure 2D smooth accelerometer parallax (zero 3D Z-plane clipping / diagonal seam)
+    _heroContainer.transform = CGAffineTransformMakeTranslation((CGFloat)(r * 46.0), (CGFloat)(p * 32.0));
 }
 
 - (void)stopVideo {
@@ -301,7 +297,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 }
 
 - (void)applyState:(CpotifyTweakManager *)mgr {
-    BOOL show = mgr.enableLockScreenLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0 && mgr.coverSheetVisible;
+    BOOL show = mgr.enableLockScreenLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0;
     if (!show) {
         [_typeTimer invalidate];
         _typeTimer = nil;
@@ -381,8 +377,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 }
 
 - (void)applyState:(CpotifyTweakManager *)mgr {
-    // Only show under Dynamic Island when unlocked (not duplicating Lock Screen pill)
-    BOOL show = mgr.enableIslandLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0 && !mgr.coverSheetVisible;
+    BOOL show = mgr.enableIslandLyrics && mgr.isPlaying && mgr.hasSyncedLyrics && mgr.lyricLine.length > 0;
     if (!show) {
         [_typeTimer invalidate];
         _typeTimer = nil;
@@ -427,7 +422,7 @@ static NSString *cpotifyProxiedURL(NSString *raw) {
 }
 
 - (void)updateMotionTracking {
-    BOOL wantMotion = _coverSheetVisible && _enableCanvasWallpaper && _isPlaying;
+    BOOL wantMotion = _enableCanvasWallpaper && _isPlaying;
     if (wantMotion) {
         if (!_motionManager.isDeviceMotionActive && _motionManager.isDeviceMotionAvailable) {
             __weak typeof(self) weakSelf = self;
@@ -621,7 +616,7 @@ static void hookMethod(Class cls, SEL sel, IMP replacement, IMP *origOut) {
 __attribute__((constructor))
 static void CpotifyTweakInit(void) {
     @autoreleasepool {
-        [@"loaded-1.0.4\n" writeToFile:@"/tmp/cpotify_tweak_loaded.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [@"loaded-1.0.5\n" writeToFile:@"/tmp/cpotify_tweak_loaded.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
         CFNotificationCenterAddObserver(
             CFNotificationCenterGetDarwinNotifyCenter(),
             NULL,
