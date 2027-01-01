@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       ios: ${{ steps.filter.outputs.ios }}
+      macos: ${{ steps.filter.outputs.macos }}
       tweak: ${{ steps.filter.outputs.tweak }}
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +21,7 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "ios=true" >> $GITHUB_OUTPUT
+            echo "macos=true" >> $GITHUB_OUTPUT
             echo "tweak=true" >> $GITHUB_OUTPUT
             exit 0
           fi
@@ -28,8 +30,10 @@ jobs:
           echo "$CHANGED"
           if echo "$CHANGED" | grep -qE '^(apple/|rust/|Cargo\.)'; then
             echo "ios=true" >> $GITHUB_OUTPUT
+            echo "macos=true" >> $GITHUB_OUTPUT
           else
             echo "ios=false" >> $GITHUB_OUTPUT
+            echo "macos=false" >> $GITHUB_OUTPUT
           fi
           if echo "$CHANGED" | grep -qE '^(tweak/|\.github/workflows/)'; then
             echo "tweak=true" >> $GITHUB_OUTPUT
@@ -96,7 +100,8 @@ jobs:
 
   build-macos-intel:
     name: Build macOS 13 Ventura DMG (x86_64 Intel)
-    if: false
+    needs: detect-changes
+    if: needs.detect-changes.outputs.macos == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

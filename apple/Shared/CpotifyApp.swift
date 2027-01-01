@@ -149,6 +149,9 @@ struct RootView: View {
         .sheet(isPresented: $store.showSettings) {
             SettingsSheet().environmentObject(store)
         }
+        .sheet(item: $store.shareTrackToFriendTarget) { tr in
+            ShareTrackToFriendSheet(track: tr).environmentObject(store)
+        }
         .onOpenURL { url in
             store.handleIncomingURL(url)
         }
@@ -219,6 +222,9 @@ struct LoginView: View {
 struct MainShellView: View {
     @EnvironmentObject var store: CpotifyStore
     @State private var selectedTab = 0
+    #if os(macOS)
+    @State private var showRightPanel = true
+    #endif
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -230,30 +236,125 @@ struct MainShellView: View {
                 NavigationStack { SearchTabView() }
                     .tabItem { Label("Поиск", systemImage: "magnifyingglass") }
                     .tag(1)
-                NavigationStack { JamTabView() }
-                    .tabItem { Label("Jam", systemImage: "person.2.wave.2.fill") }
+                NavigationStack { FriendsTabView() }
+                    .tabItem { Label("Друзья", systemImage: "person.2.fill") }
                     .tag(2)
+                NavigationStack { JamTabView() }
+                    .tabItem { Label("Jam", systemImage: "waveform.and.person.filled") }
+                    .tag(3)
                 NavigationStack { LibraryTabView() }
                     .tabItem { Label("Медиатека", systemImage: "music.note.list") }
-                    .tag(3)
+                    .tag(4)
             }
             .tint(.cpAccent)
             #else
-            NavigationSplitView {
-                List(selection: $selectedTab) {
-                    Label("Главная", systemImage: "house.fill").tag(0)
-                    Label("Поиск", systemImage: "magnifyingglass").tag(1)
-                    Label("Jam", systemImage: "person.2.wave.2.fill").tag(2)
-                    Label("Медиатека", systemImage: "music.note.list").tag(3)
+            // macOS Windows-like Glass Studio Desktop Layout
+            VStack(spacing: 0) {
+                // Top Glass Studio Header Bar
+                HStack(spacing: 14) {
+                    HStack(spacing: 8) {
+                        CpotifyEmblem(size: 24)
+                        Text("Cpotify")
+                            .font(.headline.bold())
+                            .foregroundColor(.cpText)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 4) {
+                        macNavPill("Главная", idx: 0)
+                        macNavPill("Поиск", idx: 1)
+                        macNavPill("Друзья", idx: 2)
+                        macNavPill("Jam", idx: 3)
+                        macNavPill("Медиатека", idx: 4)
+                    }
+                    .padding(4)
+                    .background(Color.cpGlass, in: Capsule())
+                    .overlay(Capsule().stroke(Color.cpRim, lineWidth: 0.8))
+
+                    Spacer()
+
+                    HStack(spacing: 8) {
+                        Button { store.showDevices = true } label: {
+                            Image(systemName: "hifispeaker.2")
+                                .font(.subheadline)
+                                .foregroundColor(.cpMuted)
+                                .frame(width: 32, height: 32)
+                                .background(Color.cpGlass, in: Circle())
+                        }.buttonStyle(.plain)
+
+                        Button { store.showRecap = true } label: {
+                            Image(systemName: "sparkles")
+                                .font(.subheadline)
+                                .foregroundColor(.cpMuted)
+                                .frame(width: 32, height: 32)
+                                .background(Color.cpGlass, in: Circle())
+                        }.buttonStyle(.plain)
+
+                        Button { withAnimation(.easeInOut(duration: 0.2)) { showRightPanel.toggle() } } label: {
+                            Image(systemName: "sidebar.right")
+                                .font(.subheadline)
+                                .foregroundColor(showRightPanel ? .cpAccent : .cpMuted)
+                                .frame(width: 32, height: 32)
+                                .background(Color.cpGlass, in: Circle())
+                        }.buttonStyle(.plain)
+
+                        Button { store.showSettings = true } label: {
+                            Image(systemName: "gearshape")
+                                .font(.subheadline)
+                                .foregroundColor(.cpMuted)
+                                .frame(width: 32, height: 32)
+                                .background(Color.cpGlass, in: Circle())
+                        }.buttonStyle(.plain)
+                    }
                 }
-                .listStyle(.sidebar)
-                .navigationTitle("Cpotify")
-            } detail: {
-                NavigationStack {
-                    if selectedTab == 0 { HomeTabView() }
-                    else if selectedTab == 1 { SearchTabView() }
-                    else if selectedTab == 2 { JamTabView() }
-                    else { LibraryTabView() }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 10)
+
+                // Stage + Right "Сейчас играет" Glass Panel
+                HStack(spacing: 14) {
+                    NavigationStack {
+                        if selectedTab == 0 { HomeTabView() }
+                        else if selectedTab == 1 { SearchTabView() }
+                        else if selectedTab == 2 { FriendsTabView() }
+                        else if selectedTab == 3 { JamTabView() }
+                        else { LibraryTabView() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if showRightPanel, let tr = store.currentTrack {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("Сейчас играет")
+                                .font(.subheadline.bold())
+                                .foregroundColor(.cpText)
+                            CoverImage(url: tr.art, size: 248, radius: 18)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(tr.title).font(.headline).foregroundColor(.cpText).lineLimit(1)
+                                Text(tr.artist).font(.subheadline).foregroundColor(.cpMuted).lineLimit(1)
+                            }
+                            if !store.syncedLyrics.isEmpty {
+                                Divider().background(Color.cpRim)
+                                ScrollView {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        ForEach(store.syncedLyrics.prefix(24)) { line in
+                                            let active = store.currentTime >= line.time
+                                            Text(line.text)
+                                                .font(.caption.weight(active ? .semibold : .regular))
+                                                .foregroundColor(active ? .cpText : .cpMuted.opacity(0.6))
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer()
+                        }
+                        .padding(16)
+                        .frame(width: 280)
+                        .background(Color.cpGlass, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.cpRim, lineWidth: 0.8))
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 96)
+                    }
                 }
             }
             .tint(.cpAccent)
@@ -265,11 +366,29 @@ struct MainShellView: View {
                     .padding(.bottom, 58)
                     #else
                     .padding(.bottom, 14)
+                    .frame(maxWidth: 680)
                     #endif
                     .padding(.horizontal, 12)
             }
         }
     }
+
+    #if os(macOS)
+    private func macNavPill(_ title: String, idx: Int) -> some View {
+        let active = selectedTab == idx
+        return Button {
+            withAnimation(.easeInOut(duration: 0.16)) { selectedTab = idx }
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(active ? .black : .cpMuted)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(active ? Color.white : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+    #endif
 }
 
 struct HomeTabView: View {
@@ -984,6 +1103,23 @@ struct TrackRow: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(isCurrent ? Color.cpAccent.opacity(0.45) : Color.cpRim.opacity(0.6), lineWidth: 0.8)
         )
+        .contextMenu {
+            Button {
+                store.shareTrackToFriendTarget = track
+            } label: {
+                Label("Отправить другу", systemImage: "paperplane")
+            }
+            Button {
+                copyToClipboard(store.cpotifyShareURL(for: track))
+            } label: {
+                Label("Копировать ссылку", systemImage: "link")
+            }
+            Button {
+                store.toggleLike(track)
+            } label: {
+                Label(isLiked ? "Убрать лайк" : "В любимые", systemImage: isLiked ? "heart.slash" : "heart")
+            }
+        }
     }
 }
 
@@ -1451,6 +1587,32 @@ struct SettingsSheet: View {
                             .tint(.cpAccent)
                             .foregroundColor(.cpText)
 
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Статус в списке Discord")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.cpMuted)
+                                HStack(spacing: 4) {
+                                    ForEach([(0, "Cpotify"), (1, "Исполнитель"), (2, "Название трека")], id: \.0) { item in
+                                        let active = store.discordStatusDisplay == item.0
+                                        Button {
+                                            store.setDiscordStatusDisplay(item.0)
+                                        } label: {
+                                            Text(item.1)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundColor(active ? .black : .cpMuted)
+                                                .padding(.horizontal, 11)
+                                                .padding(.vertical, 7)
+                                                .frame(maxWidth: .infinity)
+                                                .background(active ? Color.white : Color.clear, in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                                .padding(3)
+                                .background(Color.cpGlass, in: Capsule())
+                                .overlay(Capsule().stroke(Color.cpRim, lineWidth: 0.8))
+                            }
+
                             HStack(spacing: 10) {
                                 Button { store.updateDiscordRPC(force: true) } label: {
                                     Text("Обновить статус")
@@ -1497,6 +1659,28 @@ struct SettingsSheet: View {
                                 .font(.caption)
                                 .foregroundColor(.red.opacity(0.9))
                         }
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.cpRim, lineWidth: 1))
+
+                    // Privacy & Ghost Mode Card
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Приватность")
+                            .font(.subheadline.bold())
+                            .foregroundColor(.cpText)
+                        Toggle("Режим призрака (скрыть, что вы слушаете)", isOn: Binding(
+                            get: { store.ghostMode },
+                            set: { store.setGhostMode($0) }
+                        ))
+                        .tint(.cpAccent)
+                        .foregroundColor(.cpText)
+                        Toggle("Приватный профиль", isOn: Binding(
+                            get: { store.privateProfile },
+                            set: { store.setPrivateProfile($0) }
+                        ))
+                        .tint(.cpAccent)
+                        .foregroundColor(.cpText)
                     }
                     .padding(16)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))

@@ -355,8 +355,15 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var discordConnected: Bool = !(UserDefaults.standard.string(forKey: "cp_discord_access") ?? "").isEmpty
     @Published var discordUsername: String = UserDefaults.standard.string(forKey: "cp_discord_user") ?? ""
     @Published var discordRpcEnabled: Bool = UserDefaults.standard.object(forKey: "cp_discord_rpc_on") as? Bool ?? true
+    /// 0 = Cpotify, 1 = Исполнитель (state), 2 = Название трека (details)
+    @Published var discordStatusDisplay: Int = UserDefaults.standard.integer(forKey: "cp_discord_status_display")
     @Published var discordAuthLoading: Bool = false
     @Published var discordError: String? = nil
+
+    // Privacy & Social
+    @Published var ghostMode: Bool = UserDefaults.standard.bool(forKey: "cp_ghost_mode")
+    @Published var privateProfile: Bool = UserDefaults.standard.bool(forKey: "cp_private_profile")
+    @Published var shareTrackToFriendTarget: TrackItem? = nil
 
     private var discordCodeVerifier: String = ""
     private var discordOAuthState: String = ""
@@ -1488,6 +1495,18 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     func handleIncomingURL(_ url: URL) {
         let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "cpotify" {
+            let host = url.host?.lowercased() ?? ""
+            let pathId = url.pathComponents.dropFirst().first ?? ""
+            if host == "jam", !pathId.isEmpty {
+                jamJoinCode = pathId.uppercased()
+                joinJamRoom()
+            } else if host == "track", !pathId.isEmpty {
+                searchQuery = "spotify:track:\(pathId)"
+                performSearch()
+            }
+            return
+        }
         guard scheme == "discord-\(Self.discordAppId)" else { return }
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
         let items = comps.queryItems ?? []
@@ -1612,6 +1631,31 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
+    func setDiscordStatusDisplay(_ mode: Int) {
+        let clamped = max(0, min(2, mode))
+        discordStatusDisplay = clamped
+        UserDefaults.standard.set(clamped, forKey: "cp_discord_status_display")
+        updateDiscordRPC(force: true)
+    }
+
+    func setGhostMode(_ enabled: Bool) {
+        ghostMode = enabled
+        UserDefaults.standard.set(enabled, forKey: "cp_ghost_mode")
+    }
+
+    func setPrivateProfile(_ enabled: Bool) {
+        privateProfile = enabled
+        UserDefaults.standard.set(enabled, forKey: "cp_private_profile")
+    }
+
+    func cpotifyShareURL(for track: TrackItem) -> String {
+        let rawId = track.uri.replacingOccurrences(of: "spotify:track:", with: "")
+        if rawId.count == 22 {
+            return "https://cpotify.legitplayer.club/track/\(rawId)"
+        }
+        return "https://cpotify.legitplayer.club/track/\(track.id)"
+    }
+
     func disconnectDiscord() {
         clearDiscordRPC()
         UserDefaults.standard.removeObject(forKey: "cp_discord_access")
@@ -1658,6 +1702,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
         let durMs = Int64(max(duration, track.durationSecs) * 1000)
         let endMs = durMs > 0 ? startMs + durMs : 0
         let existingToken = discordHeadlessToken
+        let statusDisplayMode = discordStatusDisplay
         let artUrl = track.art
         let cachedAsset = discordExternalAssetCache[artUrl]
 
@@ -1692,6 +1737,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             var activity: [String: Any] = [
                 "name": "Cpotify",
                 "type": 2,
+                "status_display_type": statusDisplayMode,
                 "platform": plat,
                 "created_at": nowMs,
                 "application_id": Self.discordAppId,
