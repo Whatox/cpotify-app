@@ -337,7 +337,7 @@ struct MainShellView: View {
                                 Divider().background(Color.cpRim)
                                 ScrollView {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        ForEach(store.syncedLyrics.prefix(24)) { line in
+                                        ForEach(Array(store.syncedLyrics.prefix(24))) { line in
                                             let active = store.currentTime >= line.time
                                             Text(line.text)
                                                 .font(.caption.weight(active ? .semibold : .regular))

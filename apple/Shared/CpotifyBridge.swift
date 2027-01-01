@@ -1500,7 +1500,7 @@ final class CpotifyStore: NSObject, ObservableObject, AVAudioPlayerDelegate {
             let pathId = url.pathComponents.dropFirst().first ?? ""
             if host == "jam", !pathId.isEmpty {
                 jamJoinCode = pathId.uppercased()
-                joinJamRoom()
+                joinJamRoom(code: pathId.uppercased())
             } else if host == "track", !pathId.isEmpty {
                 searchQuery = "spotify:track:\(pathId)"
                 performSearch()
